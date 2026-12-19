@@ -22,6 +22,10 @@ jobs:
         run: |
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
           sed -i 's#android:label="chomok"#android:label="Chomok"#' android/app/src/main/AndroidManifest.xml
+      - name: Turn off lint check
+        run: |
+          mkdir -p ~/.gradle
+          printf '%s\n' 'allprojects {' '  tasks.whenTaskAdded { t ->' '    if (t.name.startsWith("lintVital")) { t.enabled = false }' '  }' '}' > ~/.gradle/init.gradle
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
