@@ -1,8 +1,8 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 // এই দুটো লাইনে আপনার Supabase-এর Project URL ও anon key বসান
-const supabaseUrl = 'YOUR_PROJECT_URL';
-const supabaseAnonKey = 'YOUR_ANON_KEY';
+const supabaseUrl = 'https://syvjanatljtjpirfxmsz.supabase.co';
+const supabaseAnonKey = 'sb_publishable_8SMXN4gO8a7Ci3GvWY9NUA_8ruAqHqr';
 
 SupabaseClient get supabase => Supabase.instance.client;
 
