@@ -36,7 +36,7 @@ class _FeedScreenState extends State<FeedScreen> {
       _videos = List<Map<String, dynamic>>.from(data);
       _page = 0;
     } catch (e) {
-      _error = 'ভিডিও লোড করা যায়নি';
+            _error = 'ভিডিও লোড করা যায়নি\n$e';
     }
     if (mounted) setState(() => _loading = false);
   }
