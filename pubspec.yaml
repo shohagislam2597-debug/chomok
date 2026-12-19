@@ -12,6 +12,8 @@ dependencies:
   supabase_flutter: ^2.5.0
   video_player: ^2.8.0
   image_picker: ^1.1.0
+  share_plus: ^10.1.4
+  url_launcher: ^6.3.0
 
 flutter:
   uses-material-design: true
