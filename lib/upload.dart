@@ -41,7 +41,7 @@ class _UploadScreenState extends State<UploadScreen> {
       await supabase.storage.from('videos').upload(
             path,
             File(f.path),
-            fileOptions: const FileOptions(contentType: 'video/mp4'),
+            fileOptions: FileOptions(contentType: 'video/mp4'),
           );
       final url = supabase.storage.from('videos').getPublicUrl(path);
       await supabase.from('videos').insert({
