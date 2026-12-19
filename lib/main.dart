@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'feed.dart';
 import 'upload.dart';
 import 'profile.dart';
+import 'inbox.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
   runApp(const ChomokApp());
 }
@@ -20,6 +23,8 @@ class ChomokApp extends StatelessWidget {
       title: 'Chomok',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true).copyWith(
+        scaffoldBackgroundColor: Colors.black,
+        appBarTheme: const AppBarTheme(backgroundColor: Colors.black),
         colorScheme: ColorScheme.fromSeed(
           seedColor: Colors.pinkAccent,
           brightness: Brightness.dark,
@@ -151,26 +156,133 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _i = 0;
+  int _unread = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshUnread();
+  }
+
+  Future<void> _refreshUnread() async {
+    final n = await inboxUnread();
+    if (mounted) setState(() => _unread = n);
+  }
+
+  void _go(int i) {
+    setState(() => _i = i);
+    if (i != 3) _refreshUnread();
+  }
+
+  Widget _page() {
+    switch (_i) {
+      case 0:
+        return const FeedScreen(key: ValueKey('home'), friendsOnly: false);
+      case 1:
+        return const FeedScreen(key: ValueKey('friends'), friendsOnly: true);
+      case 2:
+        return UploadScreen(onDone: () => _go(0));
+      case 3:
+        return InboxScreen(onSeen: () {
+          if (mounted) setState(() => _unread = 0);
+        });
+      default:
+        return const ProfileScreen();
+    }
+  }
+
+  Widget _navItem(int index, IconData icon, String label, {int badge = 0}) {
+    final sel = _i == index;
+    final color = sel ? Colors.white : Colors.white60;
+    return Expanded(
+      child: InkWell(
+        onTap: () => _go(index),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(icon, color: color, size: 26),
+                  if (badge > 0)
+                    Positioned(
+                      right: -14,
+                      top: -6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFE2C55),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          badge > 99 ? '99+' : '$badge',
+                          style: const TextStyle(
+                              fontSize: 10,
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: color,
+                      fontWeight: sel ? FontWeight.bold : FontWeight.normal)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _plus() {
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => _go(2),
+        child: Center(
+          child: Container(
+            width: 46,
+            height: 32,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(9),
+              gradient: const LinearGradient(
+                  colors: [Color(0xFFFF4D8D), Color(0xFF7C4DFF)]),
+            ),
+            child: const Icon(Icons.add, color: Colors.white, size: 26),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final pages = <Widget>[
-      const FeedScreen(),
-      UploadScreen(onDone: () => setState(() => _i = 0)),
-      const ProfileScreen(),
-    ];
     return Scaffold(
-      body: pages[_i],
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _i,
-        onDestinationSelected: (v) => setState(() => _i = v),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), label: 'হোম'),
-          NavigationDestination(
-              icon: Icon(Icons.add_circle_outline), label: 'আপলোড'),
-          NavigationDestination(
-              icon: Icon(Icons.person_outline), label: 'প্রোফাইল'),
-        ],
+      body: _page(),
+      bottomNavigationBar: Container(
+        color: Colors.black,
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: 58,
+            child: Row(
+              children: [
+                _navItem(0, _i == 0 ? Icons.home_filled : Icons.home_outlined,
+                    'Home'),
+                _navItem(1, Icons.group_outlined, 'Friends'),
+                _plus(),
+                _navItem(3, Icons.chat_bubble_outline, 'Inbox', badge: _unread),
+                _navItem(4, Icons.person_outline, 'Profile'),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

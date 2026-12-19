@@ -17,8 +17,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Map<String, dynamic>? _profile;
   List<Map<String, dynamic>> _videos = [];
+  List<Map<String, dynamic>> _savedVideos = [];
   int _followers = 0;
   int _following = 0;
+  int _tab = 0;
   bool _isFollowing = false;
   bool _loading = true;
 
@@ -34,7 +36,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final p = await supabase.from('profiles').select().eq('id', _id).single();
       final v = await supabase
           .from('videos')
-          .select(videoSelect)
+          .select(feedSelect)
           .eq('user_id', _id)
           .order('created_at', ascending: false);
       final fr = await supabase
@@ -45,11 +47,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
           .from('follows')
           .select('following_id')
           .eq('follower_id', _id);
+      final frl = List<Map<String, dynamic>>.from(fr);
       _profile = p;
       _videos = List<Map<String, dynamic>>.from(v);
-      _followers = (fr as List).length;
+      _followers = frl.length;
       _following = (fg as List).length;
-      _isFollowing = fr.any((f) => f['follower_id'] == _me);
+      _isFollowing = frl.any((f) => f['follower_id'] == _me);
+      if (_isMe) {
+        final b =
+            await supabase.from('bookmarks').select('video_id').eq('user_id', _me);
+        final ids = (b as List).map((e) => e['video_id'] as String).toList();
+        if (ids.isNotEmpty) {
+          final sv = await supabase
+              .from('videos')
+              .select(feedSelect)
+              .inFilter('id', ids);
+          _savedVideos = List<Map<String, dynamic>>.from(sv);
+        }
+      }
     } catch (_) {}
     if (mounted) setState(() => _loading = false);
   }
@@ -89,16 +104,64 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ],
       );
 
+  Widget _grid(List<Map<String, dynamic>> list, String emptyText) {
+    if (list.isEmpty) return Center(child: Text(emptyText));
+    return GridView.builder(
+      padding: const EdgeInsets.all(2),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        mainAxisSpacing: 2,
+        crossAxisSpacing: 2,
+        childAspectRatio: 0.7,
+      ),
+      itemCount: list.length,
+      itemBuilder: (_, i) {
+        final v = list[i];
+        return GestureDetector(
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => Scaffold(
+                extendBodyBehindAppBar: true,
+                appBar: AppBar(
+                    backgroundColor: Colors.transparent, elevation: 0),
+                body: VideoCard(video: v, active: true),
+              ),
+            ),
+          ),
+          child: Container(
+            color: Colors.grey.shade900,
+            padding: const EdgeInsets.all(6),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.play_circle_outline, size: 32),
+                const SizedBox(height: 6),
+                Text(
+                  ((v['caption'] as String?) ?? ''),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final name = (_profile?['username'] ?? '') as String;
     return Scaffold(
       appBar: AppBar(
-        title: Text(name.isEmpty ? 'প্রোফাইল' : '@$name'),
+        title: Text(name.isEmpty ? 'Profile' : '@$name'),
         actions: [
           if (_isMe)
             IconButton(
-              tooltip: 'লগআউট',
+              tooltip: 'Logout',
               onPressed: () => supabase.auth.signOut(),
               icon: const Icon(Icons.logout),
             ),
@@ -122,70 +185,40 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
-                        _stat('ভিডিও', _videos.length),
-                        _stat('ফলোয়ার', _followers),
-                        _stat('ফলোইং', _following),
+                        _stat('Videos', _videos.length),
+                        _stat('Followers', _followers),
+                        _stat('Following', _following),
                       ],
                     ),
                     const SizedBox(height: 12),
                     if (!_isMe)
                       FilledButton(
                         onPressed: _toggleFollow,
-                        child: Text(_isFollowing ? 'ফলোইং' : 'ফলো করুন'),
+                        child: Text(_isFollowing ? 'Following' : 'Follow'),
+                      ),
+                    if (_isMe)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          ChoiceChip(
+                            label: const Text('Videos'),
+                            selected: _tab == 0,
+                            onSelected: (_) => setState(() => _tab = 0),
+                          ),
+                          const SizedBox(width: 10),
+                          ChoiceChip(
+                            label: const Text('Saved'),
+                            selected: _tab == 1,
+                            onSelected: (_) => setState(() => _tab = 1),
+                          ),
+                        ],
                       ),
                     const SizedBox(height: 8),
-                    const Divider(),
+                    const Divider(height: 1),
                     Expanded(
-                      child: _videos.isEmpty
-                          ? const Center(child: Text('কোনো ভিডিও নেই'))
-                          : GridView.builder(
-                              padding: const EdgeInsets.all(2),
-                              gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 3,
-                                mainAxisSpacing: 2,
-                                crossAxisSpacing: 2,
-                                childAspectRatio: 0.7,
-                              ),
-                              itemCount: _videos.length,
-                              itemBuilder: (_, i) {
-                                final v = _videos[i];
-                                return GestureDetector(
-                                  onTap: () => Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => Scaffold(
-                                        extendBodyBehindAppBar: true,
-                                        appBar: AppBar(
-                                            backgroundColor: Colors.transparent,
-                                            elevation: 0),
-                                        body: VideoCard(video: v, active: true),
-                                      ),
-                                    ),
-                                  ),
-                                  child: Container(
-                                    color: Colors.grey.shade900,
-                                    padding: const EdgeInsets.all(6),
-                                    child: Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        const Icon(Icons.play_circle_outline,
-                                            size: 32),
-                                        const SizedBox(height: 6),
-                                        Text(
-                                          (v['caption'] ?? '') as String,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          textAlign: TextAlign.center,
-                                          style: const TextStyle(fontSize: 11),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
+                      child: _tab == 0
+                          ? _grid(_videos, 'কোনো ভিডিও নেই')
+                          : _grid(_savedVideos, 'কোনো সেভ করা ভিডিও নেই'),
                     ),
                   ],
                 ),
