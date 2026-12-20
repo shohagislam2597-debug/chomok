@@ -98,7 +98,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
         await supabase.storage.from('comment-images').upload(
               path,
               File(_image!.path),
-              fileOptions: const FileOptions(contentType: 'image/jpeg'),
+              fileOptions:  FileOptions(contentType: 'image/jpeg'),
             );
         imageUrl = supabase.storage.from('comment-images').getPublicUrl(path);
       }
