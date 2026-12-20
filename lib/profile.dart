@@ -42,7 +42,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _me = supabase.auth.currentUser!.id;
+    pauseAllVideos();
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => resumeTopVideo());
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -306,15 +313,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<Map<String, dynamic>> get _privateVideos =>
       _videos.where((v) => v['privacy'] == 'private').toList();
 
+  List<Map<String, dynamic>> get _currentList {
+    final tab = _isMe ? _tab.clamp(0, 3) : 0;
+    if (tab == 0) return _publicVideos;
+    if (tab == 1) return _privateVideos;
+    if (tab == 2) return _savedVideos;
+    return _likedVideos;
+  }
+
   void _openVideo(Map<String, dynamic> v) {
+    var list = _currentList;
+    var idx = list.indexWhere((x) => x['id'] == v['id']);
+    if (idx < 0) {
+      list = [v];
+      idx = 0;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => Scaffold(
-          extendBodyBehindAppBar: true,
-          appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0),
-          body: VideoCard(video: v, active: true),
-        ),
+        builder: (_) => VideoPager(videos: list, initialIndex: idx),
       ),
     );
   }

@@ -205,6 +205,68 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 }
 
+/// সব চলতি ভিডিও থামায় (যেমন প্রোফাইল খোলার সময়)।
+void pauseAllVideos() {
+  for (final v in _VideoCardState._stack) {
+    if (v.mounted && v._ready) v._c.pause();
+  }
+}
+
+/// সামনের স্ক্রিনের সবচেয়ে ওপরের সক্রিয় ভিডিওটা আবার চালায়।
+void resumeTopVideo() {
+  for (final v in _VideoCardState._stack.reversed) {
+    if (!v.mounted || !v._ready || !v.widget.active) continue;
+    bool current = false;
+    try {
+      current = ModalRoute.of(v.context)?.isCurrent ?? false;
+    } catch (_) {}
+    if (current) {
+      v._claim();
+      return;
+    }
+  }
+}
+
+/// প্রোফাইল থেকে ভিডিও খুললে ওপর-নিচে সোয়াইপ করে পরের/আগের ভিডিও দেখা যায়।
+class VideoPager extends StatefulWidget {
+  final List<Map<String, dynamic>> videos;
+  final int initialIndex;
+  const VideoPager({super.key, required this.videos, required this.initialIndex});
+
+  @override
+  State<VideoPager> createState() => _VideoPagerState();
+}
+
+class _VideoPagerState extends State<VideoPager> {
+  late final PageController _pc = PageController(initialPage: widget.initialIndex);
+  late int _page = widget.initialIndex;
+
+  @override
+  void dispose() {
+    _pc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0),
+      body: PageView.builder(
+        controller: _pc,
+        scrollDirection: Axis.vertical,
+        itemCount: widget.videos.length,
+        onPageChanged: (i) => setState(() => _page = i),
+        itemBuilder: (context, i) => VideoCard(
+          key: ValueKey(widget.videos[i]['id']),
+          video: widget.videos[i],
+          active: i == _page,
+        ),
+      ),
+    );
+  }
+}
+
 class VideoCard extends StatefulWidget {
   final Map<String, dynamic> video;
   final bool active;
@@ -254,7 +316,7 @@ class _VideoCardState extends State<VideoCard>
       if (!mounted) return;
       setState(() => _ready = true);
       if (widget.active) {
-        _c.play();
+        _claim();
         _countView();
       }
     }).catchError((_) {});
@@ -265,7 +327,14 @@ class _VideoCardState extends State<VideoCard>
   void _countView() {
     if (_viewCounted) return;
     _viewCounted = true;
-    supabase.rpc('increment_views', params: {'vid': widget.video['id'].toString()}).catchError((_) {});
+    supabase
+        .rpc('increment_views', params: {'vid': widget.video['id'].toString()})
+        .then((_) {})
+        .catchError((e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ভিউ গোনা যায়নি: $e')));
+    });
   }
 
   @override
@@ -273,7 +342,7 @@ class _VideoCardState extends State<VideoCard>
     super.didUpdateWidget(old);
     if (widget.active != old.active && _ready) {
       if (widget.active) {
-        _c.play();
+        _claim();
         _countView();
       } else {
         _c.pause();
@@ -281,11 +350,26 @@ class _VideoCardState extends State<VideoCard>
     }
   }
 
+  // একসাথে একটাই ভিডিও চলবে: নতুন ভিডিও চললে বাকিগুলো থামে।
+  static final List<_VideoCardState> _stack = [];
+
+  void _claim() {
+    for (final o in _stack) {
+      if (o != this && o.mounted && o._ready) o._c.pause();
+    }
+    _stack.remove(this);
+    _stack.add(this);
+    _c.play();
+  }
+
   @override
   void dispose() {
+    _stack.remove(this);
     _disc.dispose();
     _c.dispose();
     super.dispose();
+    // এই কার্ড বন্ধ হলে নিচের স্ক্রিনের ভিডিও (যদি সেটাই সামনে থাকে) আবার চলবে
+    WidgetsBinding.instance.addPostFrameCallback((_) => resumeTopVideo());
   }
 
   Future<void> _loadFollow() async {
@@ -390,9 +474,11 @@ class _VideoCardState extends State<VideoCard>
     );
   }
 
-  void _openProfile() {
-    Navigator.push(context,
+  Future<void> _openProfile() async {
+    _c.pause();
+    await Navigator.push(context,
         MaterialPageRoute(builder: (_) => ProfileScreen(userId: _creatorId)));
+    if (mounted && widget.active && _ready) _claim();
   }
 
   void _openFull() {
@@ -579,7 +665,7 @@ class _VideoCardState extends State<VideoCard>
             behavior: HitTestBehavior.opaque,
             onTap: () {
               if (!_ready) return;
-              setState(() => _c.value.isPlaying ? _c.pause() : _c.play());
+              setState(() => _c.value.isPlaying ? _c.pause() : _claim());
             },
             child: SizedBox.expand(child: _videoArea()),
           ),
