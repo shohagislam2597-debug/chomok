@@ -3,6 +3,7 @@ import 'package:share_plus/share_plus.dart';
 import 'config.dart';
 import 'feed.dart';
 import 'inbox.dart';
+import 'edit_profile.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String? userId;
@@ -20,6 +21,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Map<String, dynamic>? _profile;
   List<Map<String, dynamic>> _videos = [];
   List<Map<String, dynamic>> _savedVideos = [];
+  List<Map<String, dynamic>> _likedVideos = [];
   int _followers = 0;
   int _following = 0;
   int _totalLikes = 0;
@@ -61,15 +63,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _totalLikes =
           vl.fold(0, (s, vid) => s + ((vid['likes'] as List?)?.length ?? 0));
       if (_isMe) {
-        final b =
-            await supabase.from('bookmarks').select('video_id').eq('user_id', _me);
-        final ids = (b as List).map((e) => e['video_id'] as String).toList();
-        if (ids.isNotEmpty) {
+        final b = await supabase
+            .from('bookmarks')
+            .select('video_id')
+            .eq('user_id', _me);
+        final savedIds = (b as List).map((e) => e['video_id'] as String).toList();
+        if (savedIds.isNotEmpty) {
           final sv = await supabase
               .from('videos')
               .select(feedSelect)
-              .inFilter('id', ids);
+              .inFilter('id', savedIds);
           _savedVideos = List<Map<String, dynamic>>.from(sv);
+        } else {
+          _savedVideos = [];
+        }
+        final lk =
+            await supabase.from('likes').select('video_id').eq('user_id', _me);
+        final likedIds = (lk as List).map((e) => e['video_id'] as String).toList();
+        if (likedIds.isNotEmpty) {
+          final lv = await supabase
+              .from('videos')
+              .select(feedSelect)
+              .inFilter('id', likedIds);
+          _likedVideos = List<Map<String, dynamic>>.from(lv);
+        } else {
+          _likedVideos = [];
         }
       }
     } catch (_) {}
@@ -108,36 +126,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
     Share.share('Chomok-এ @$name-কে দেখুন!');
   }
 
-  Future<void> _editBio() async {
-    final ctrl =
-        TextEditingController(text: (_profile?['bio'] ?? '') as String);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Bio'),
-        content: TextField(
-          controller: ctrl,
-          maxLength: 150,
-          maxLines: 3,
-          decoration: const InputDecoration(hintText: 'নিজের সম্পর্কে লিখুন'),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('বাতিল')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, ctrl.text.trim()),
-              child: const Text('Save')),
-        ],
-      ),
+  Future<void> _openEdit() async {
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => EditProfileScreen(profile: _profile!)),
     );
-    if (result == null) return;
-    try {
-      await supabase.from('profiles').update({'bio': result}).eq('id', _me);
-      if (mounted) {
-        setState(() => _profile = {..._profile!, 'bio': result});
-      }
-    } catch (_) {}
+    if (changed == true) {
+      setState(() => _loading = true);
+      _load();
+    }
   }
 
   Widget _stat(String label, int n) => Column(
@@ -242,29 +240,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final name = (_profile?['username'] ?? '') as String;
-    final bio = (_profile?['bio'] ?? '') as String;
-    final list = _tab == 0 ? _videos : _savedVideos;
-    final emptyText = _tab == 0 ? 'কোনো ভিডিও নেই' : 'কোনো সেভ করা ভিডিও নেই';
+    final username = (_profile?['username'] ?? '') as String;
+    final displayName = (_profile?['display_name'] as String?) ?? '';
+    final avatarUrl = _profile?['avatar_url'] as String?;
+    List<Map<String, dynamic>> list;
+    String emptyText;
+    if (_tab == 0) {
+      list = _videos;
+      emptyText = 'কোনো ভিডিও নেই';
+    } else if (_tab == 1) {
+      list = _savedVideos;
+      emptyText = 'কোনো সেভ করা ভিডিও নেই';
+    } else {
+      list = _likedVideos;
+      emptyText = 'কোনো like করা ভিডিও নেই';
+    }
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(name.isEmpty ? 'Profile' : '@$name'),
+        title: Text(username.isEmpty ? 'Profile' : '@$username'),
         actions: [
           IconButton(
             tooltip: 'Inbox',
             onPressed: () => Navigator.push(
               context,
-              MaterialPageRoute(
-                  builder: (_) => InboxScreen(onSeen: () {})),
+              MaterialPageRoute(builder: (_) => InboxScreen(onSeen: () {})),
             ),
             icon: const Icon(Icons.notifications_none),
           ),
           IconButton(
-            tooltip: 'Share',
-            onPressed: _share,
-            icon: const Icon(Icons.ios_share),
-          ),
+              tooltip: 'Share', onPressed: _share, icon: const Icon(Icons.ios_share)),
+          if (_isMe)
+            IconButton(
+              tooltip: 'Edit profile',
+              onPressed: _profile == null ? null : _openEdit,
+              icon: const Icon(Icons.edit),
+            ),
           if (_isMe)
             IconButton(
               tooltip: 'Logout',
@@ -282,12 +293,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     const SizedBox(height: 16),
                     CircleAvatar(
                       radius: 40,
-                      child: Text(
-                        name.isEmpty ? '?' : name[0].toUpperCase(),
-                        style: const TextStyle(fontSize: 32),
-                      ),
+                      backgroundImage:
+                          avatarUrl != null ? NetworkImage(avatarUrl) : null,
+                      child: avatarUrl == null
+                          ? Text(
+                              username.isEmpty ? '?' : username[0].toUpperCase(),
+                              style: const TextStyle(fontSize: 32))
+                          : null,
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 8),
+                    if (displayName.isNotEmpty)
+                      Text(displayName,
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
@@ -300,22 +319,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 32),
                       child: GestureDetector(
-                        onTap: _isMe ? _editBio : null,
+                        onTap: _isMe ? _openEdit : null,
                         child: Text(
-                          bio.isEmpty
-                              ? (_isMe ? 'Tap to add bio' : '')
-                              : bio,
+                          (_profile?['bio'] as String?)?.isNotEmpty == true
+                              ? _profile!['bio'] as String
+                              : (_isMe ? 'Tap to add bio' : ''),
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                              color: bio.isEmpty ? Colors.grey : Colors.white70),
+                              color: ((_profile?['bio'] as String?)
+                                          ?.isNotEmpty ??
+                                      false)
+                                  ? Colors.white70
+                                  : Colors.grey),
                         ),
                       ),
                     ),
                     const SizedBox(height: 12),
                     if (_isMe)
                       OutlinedButton(
-                          onPressed: _editBio,
-                          child: const Text('Edit profile'))
+                          onPressed: _openEdit, child: const Text('Edit profile'))
                     else
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -365,11 +387,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                           : Colors.grey)),
                             ),
                           ),
+                        if (_isMe)
+                          Expanded(
+                            child: TextButton(
+                              onPressed: () => setState(() => _tab = 2),
+                              child: Text('Liked',
+                                  style: TextStyle(
+                                      fontWeight: _tab == 2
+                                          ? FontWeight.bold
+                                          : FontWeight.normal,
+                                      color: _tab == 2
+                                          ? Colors.white
+                                          : Colors.grey)),
+                            ),
+                          ),
                         IconButton(
                           tooltip: 'View',
                           onPressed: () => setState(() => _isGrid = !_isGrid),
-                          icon: Icon(
-                              _isGrid ? Icons.view_agenda_outlined : Icons.grid_on),
+                          icon: Icon(_isGrid
+                              ? Icons.view_agenda_outlined
+                              : Icons.grid_on),
                         ),
                       ],
                     ),
