@@ -62,34 +62,70 @@ class _CommentsSheetState extends State<CommentsSheet> {
   }
 
   Future<void> _load() async {
-    // একটা কোয়েরি ফেইল করলে সহজ কোয়েরি দিয়ে চেষ্টা করবে,
-    // যাতে অন্তত কমেন্টগুলো দেখা যায়।
-    final queries = [
-      'id, body, image_url, parent_id, is_pinned, created_at, user_id, profiles!user_id(username, avatar_url), comment_likes(user_id)',
-      'id, body, image_url, parent_id, is_pinned, created_at, user_id, profiles!user_id(username, avatar_url)',
-      'id, body, image_url, parent_id, is_pinned, created_at, user_id',
-      '*',
-    ];
-    Object? lastError;
-    bool ok = false;
-    for (final q in queries) {
-      try {
-        final data = await supabase
-            .from('comments')
-            .select(q)
-            .eq('video_id', widget.videoId)
-            .order('created_at', ascending: true);
-        _flat = List<Map<String, dynamic>>.from(data);
-        ok = true;
-        break;
-      } catch (e) {
-        lastError = e;
+    try {
+      final data = await supabase
+          .from('comments')
+          .select('*')
+          .eq('video_id', widget.videoId)
+          .order('created_at', ascending: true);
+      final list = List<Map<String, dynamic>>.from(data);
+
+      final userIds = list
+          .map((c) => c['user_id']?.toString())
+          .whereType<String>()
+          .toSet()
+          .toList();
+      final commentIds = list.map((c) => c['id'].toString()).toList();
+
+      // প্রোফাইল আলাদা করে আনা
+      final profs = <String, Map<String, dynamic>>{};
+      if (userIds.isNotEmpty) {
+        try {
+          final pd = await supabase
+              .from('profiles')
+              .select('*')
+              .or(userIds.map((i) => 'id.eq.$i').join(','));
+          for (final p in List<Map<String, dynamic>>.from(pd)) {
+            profs[p['id'].toString()] = p;
+          }
+        } catch (e) {
+          _showError('প্রোফাইল লোড হয়নি: $e');
+        }
       }
-    }
-    if (!ok && lastError != null) {
-      _showError('লোড হয়নি: $lastError');
+
+      // লাইক আলাদা করে আনা
+      final likesBy = <String, List<Map<String, dynamic>>>{};
+      if (commentIds.isNotEmpty) {
+        try {
+          final ld = await supabase
+              .from('comment_likes')
+              .select('user_id, comment_id')
+              .or(commentIds.map((i) => 'comment_id.eq.$i').join(','));
+          for (final l in List<Map<String, dynamic>>.from(ld)) {
+            likesBy
+                .putIfAbsent(l['comment_id'].toString(), () => [])
+                .add({'user_id': l['user_id']});
+          }
+        } catch (_) {}
+      }
+
+      for (final c in list) {
+        c['profiles'] = profs[c['user_id']?.toString()];
+        c['comment_likes'] = likesBy[c['id'].toString()] ?? <dynamic>[];
+      }
+      _flat = list;
+    } catch (e) {
+      _showError('লোড হয়নি: $e');
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  void _openUser(String? userId) {
+    if (userId == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ProfileScreen(userId: userId)),
+    );
   }
 
   List<Map<String, dynamic>> get _topLevel {
@@ -269,8 +305,9 @@ class _CommentsSheetState extends State<CommentsSheet> {
 
   Widget _commentTile(Map<String, dynamic> c, {bool isReply = false}) {
     final p = c['profiles'] as Map?;
-    final name = (p?['username'] ?? 'user') as String;
-    final avatarUrl = p?['avatar_url'] as String?;
+    final name =
+        (p?['username'] ?? p?['full_name'] ?? p?['name'] ?? 'user').toString();
+    final avatarUrl = (p?['avatar_url'] ?? p?['avatar'] ?? p?['photo_url']) as String?;
     final likes = (c['comment_likes'] as List?) ?? [];
     final liked = likes.any((l) => l['user_id'] == _me);
     final pinned = (c['is_pinned'] as bool?) ?? false;
@@ -289,7 +326,9 @@ class _CommentsSheetState extends State<CommentsSheet> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CircleAvatar(
+              GestureDetector(
+                onTap: () => _openUser(c['user_id']?.toString()),
+                child: CircleAvatar(
                 radius: isReply ? 14 : 18,
                 backgroundImage:
                     avatarUrl != null ? NetworkImage(avatarUrl) : null,
@@ -298,6 +337,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
                         style: const TextStyle(fontSize: 12))
                     : null,
               ),
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -305,9 +345,12 @@ class _CommentsSheetState extends State<CommentsSheet> {
                   children: [
                     Row(
                       children: [
-                        Text('@$name',
-                            style: const TextStyle(
-                                fontWeight: FontWeight.bold, fontSize: 13)),
+                        GestureDetector(
+                          onTap: () => _openUser(c['user_id']?.toString()),
+                          child: Text('@$name',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13)),
+                        ),
                         const SizedBox(width: 6),
                         Text(timeAgoShort(c['created_at'] as String?),
                             style: const TextStyle(

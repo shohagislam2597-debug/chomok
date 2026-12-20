@@ -7,6 +7,8 @@ import 'edit_profile.dart';
 import 'chat.dart';
 import 'settings.dart';
 import 'blocked.dart';
+import 'video_thumb.dart';
+import 'follow_list.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String? userId;
@@ -206,13 +208,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } catch (_) {}
   }
 
-  Widget _stat(String label, int n) => Column(
-        children: [
-          Text('$n',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          Text(label, style: const TextStyle(color: Colors.grey)),
-        ],
+  Widget _stat(String label, int n, {VoidCallback? onTap}) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Column(
+            children: [
+              Text('$n',
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold)),
+              Text(label, style: const TextStyle(color: Colors.grey)),
+            ],
+          ),
+        ),
       );
+
+  void _openFollowList(String mode, String title) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            FollowListScreen(userId: _id, mode: mode, title: title),
+      ),
+    ).then((_) => _load());
+  }
 
   void _openVideo(Map<String, dynamic> v) {
     Navigator.push(
@@ -246,21 +266,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
           onTap: () => _openVideo(v),
           child: Container(
             color: Colors.grey.shade900,
-            padding: const EdgeInsets.all(6),
             child: Stack(
+              fit: StackFit.expand,
               children: [
-                Center(
-                  child: Text(
-                    (v['caption'] as String?) ?? '',
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                ),
+                if (v['video_url'] != null)
+                  VideoThumb(url: v['video_url'] as String),
                 Positioned(
-                  left: 0,
-                  bottom: 0,
+                  left: 6,
+                  bottom: 4,
                   child: Row(
                     children: [
                       const Icon(Icons.play_arrow, size: 16, color: Colors.white),
@@ -289,11 +302,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final views = (v['views'] as num?)?.toInt() ?? 0;
         final likes = (v['likes'] as List?)?.length ?? 0;
         return ListTile(
-          leading: Container(
+          leading: SizedBox(
             width: 48,
             height: 64,
-            color: Colors.grey.shade900,
-            child: const Icon(Icons.play_circle_outline),
+            child: v['video_url'] != null
+                ? VideoThumb(url: v['video_url'] as String)
+                : const Icon(Icons.play_circle_outline),
           ),
           title: Text((v['caption'] as String?)?.isEmpty ?? true
               ? '(ক্যাপশন নেই)'
@@ -423,8 +437,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
-                        _stat('Following', _following),
-                        _stat('Followers', _followers),
+                        _stat('Following', _following,
+                            onTap: () => _openFollowList('following', 'Following')),
+                        _stat('Followers', _followers,
+                            onTap: () => _openFollowList('followers', 'Followers')),
                         _stat('Likes', _totalLikes),
                       ],
                     ),
