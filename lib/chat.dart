@@ -27,6 +27,21 @@ String activeLabel(String? lastSeenAt) {
   }
 }
 
+String timeAgoShort(String? iso) {
+  if (iso == null) return '';
+  try {
+    final t = DateTime.parse(iso).toUtc();
+    final diff = DateTime.now().toUtc().difference(t);
+    if (diff.inSeconds < 60) return 'এখনই';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m';
+    if (diff.inHours < 24) return '${diff.inHours}h';
+    if (diff.inDays < 7) return '${diff.inDays}d';
+    return '${t.day}/${t.month}';
+  } catch (_) {
+    return '';
+  }
+}
+
 Future<String> getOrCreateConversation(String otherId) async {
   final me = supabase.auth.currentUser!.id;
   final a = me.compareTo(otherId) < 0 ? me : otherId;
@@ -148,9 +163,9 @@ class _ChatListBodyState extends State<ChatListBody> {
       body = const Center(child: Text('এখনো কোনো মেসেজ নেই'));
     } else {
       final me = supabase.auth.currentUser!.id;
-      body = ListView.separated(
+      body = ListView.builder(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 90),
         itemCount: _convos.length,
-        separatorBuilder: (_, __) => const Divider(height: 1),
         itemBuilder: (_, i) {
           final c = _convos[i];
           final isUser1 = c['user1_id'] == me;
@@ -160,24 +175,61 @@ class _ChatListBodyState extends State<ChatListBody> {
           final avatarUrl = other?['avatar_url'] as String?;
           final lastSeen = other?['last_seen_at'] as String?;
           final lastMsg = (c['last_message'] as String?) ?? '';
-          return ListTile(
-            leading:
-                _Avatar(name: name, avatarUrl: avatarUrl, online: isOnline(lastSeen)),
-            title: Text('@$name'),
-            subtitle: Text(lastMsg.isEmpty ? '...' : lastMsg,
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => ChatScreen(
-                      conversationId: c['id'] as String,
-                      otherUserId: otherId,
-                      otherUsername: name),
+          final time = timeAgoShort(c['last_message_at'] as String?);
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ChatScreen(
+                        conversationId: c['id'] as String,
+                        otherUserId: otherId,
+                        otherUsername: name),
+                  ),
+                );
+                _load();
+              },
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF191919),
+                  borderRadius: BorderRadius.circular(16),
                 ),
-              );
-              _load();
-            },
+                child: Row(
+                  children: [
+                    _Avatar(
+                        name: name,
+                        avatarUrl: avatarUrl,
+                        online: isOnline(lastSeen),
+                        radius: 28),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('@$name',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 15)),
+                          const SizedBox(height: 3),
+                          Text(lastMsg.isEmpty ? 'হাই বলে শুরু করুন' : lastMsg,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Colors.grey, fontSize: 13)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(time,
+                        style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                  ],
+                ),
+              ),
+            ),
           );
         },
       );
@@ -188,11 +240,30 @@ class _ChatListBodyState extends State<ChatListBody> {
         Positioned(
           right: 16,
           bottom: 16,
-          child: FloatingActionButton(
-            heroTag: 'new_chat',
-            onPressed: () => Navigator.push(context,
-                MaterialPageRoute(builder: (_) => const PeopleScreen())),
-            child: const Icon(Icons.chat_bubble_outline),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(30),
+              onTap: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const PeopleScreen())),
+              child: Container(
+                width: 58,
+                height: 58,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: const LinearGradient(
+                      colors: [Color(0xFFFF4D8D), Color(0xFF7C4DFF)]),
+                  boxShadow: [
+                    BoxShadow(
+                        color: Colors.black.withOpacity(0.4),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4)),
+                  ],
+                ),
+                child: const Icon(Icons.add_comment_rounded,
+                    color: Colors.white, size: 26),
+              ),
+            ),
           ),
         ),
       ],
