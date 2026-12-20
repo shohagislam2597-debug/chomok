@@ -1,11 +1,15 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'profile.dart';
 import 'chat.dart' show timeAgoShort;
+
+const _reactions = ['❤️', '😂', '😢', '😡', '👍', '😮'];
 
 const _stickers = ['❤️', '😂', '🔥', '👏', '😮', '😢', '🎉', '💯'];
 
@@ -93,20 +97,33 @@ class _CommentsSheetState extends State<CommentsSheet> {
         }
       }
 
-      // লাইক আলাদা করে আনা
+      // লাইক/রিঅ্যাকশন আলাদা করে আনা
       final likesBy = <String, List<Map<String, dynamic>>>{};
       if (commentIds.isNotEmpty) {
+        final filter = commentIds.map((i) => 'comment_id.eq.$i').join(',');
+        List<Map<String, dynamic>> rows = [];
         try {
           final ld = await supabase
               .from('comment_likes')
-              .select('user_id, comment_id')
-              .or(commentIds.map((i) => 'comment_id.eq.$i').join(','));
-          for (final l in List<Map<String, dynamic>>.from(ld)) {
-            likesBy
-                .putIfAbsent(l['comment_id'].toString(), () => [])
-                .add({'user_id': l['user_id']});
-          }
-        } catch (_) {}
+              .select('user_id, comment_id, reaction')
+              .or(filter);
+          rows = List<Map<String, dynamic>>.from(ld);
+        } catch (_) {
+          // reaction কলাম না থাকলে পুরোনো পদ্ধতিতে
+          try {
+            final ld = await supabase
+                .from('comment_likes')
+                .select('user_id, comment_id')
+                .or(filter);
+            rows = List<Map<String, dynamic>>.from(ld);
+          } catch (_) {}
+        }
+        for (final l in rows) {
+          likesBy.putIfAbsent(l['comment_id'].toString(), () => []).add({
+            'user_id': l['user_id'],
+            'reaction': (l['reaction'] ?? '❤️').toString(),
+          });
+        }
       }
 
       for (final c in list) {
@@ -200,32 +217,126 @@ class _CommentsSheetState extends State<CommentsSheet> {
     if (mounted) setState(() => _sending = false);
   }
 
-  Future<void> _toggleLike(Map<String, dynamic> c) async {
+  Future<void> _setReaction(Map<String, dynamic> c, String emoji) async {
     final likes = (c['comment_likes'] as List?) ?? [];
-    final liked = likes.any((l) => l['user_id'] == _me);
+    final idx = likes.indexWhere((l) => l['user_id'] == _me);
+    final current = idx >= 0 ? (likes[idx]['reaction'] ?? '❤️') : null;
+    final remove = current == emoji;
     setState(() {
-      if (liked) {
-        likes.removeWhere((l) => l['user_id'] == _me);
+      if (remove) {
+        likes.removeAt(idx);
+      } else if (idx >= 0) {
+        likes[idx] = {'user_id': _me, 'reaction': emoji};
       } else {
-        likes.add({'user_id': _me});
+        likes.add({'user_id': _me, 'reaction': emoji});
       }
       c['comment_likes'] = likes;
     });
     try {
-      if (liked) {
+      if (remove) {
         await supabase
             .from('comment_likes')
             .delete()
             .eq('user_id', _me)
             .eq('comment_id', c['id']);
       } else {
-        await supabase
-            .from('comment_likes')
-            .insert({'user_id': _me, 'comment_id': c['id']});
+        await supabase.from('comment_likes').upsert(
+          {'user_id': _me, 'comment_id': c['id'], 'reaction': emoji},
+          onConflict: 'user_id,comment_id',
+        );
       }
     } catch (e) {
-      _showError('লাইক হয়নি: $e');
+      _showError('রিঅ্যাক্ট হয়নি: $e');
+      _load();
     }
+  }
+
+  Future<void> _toggleLike(Map<String, dynamic> c) => _setReaction(c, '❤️');
+
+  void _commentMenu(Map<String, dynamic> c, String name, bool isReply) {
+    final body = (c['body'] as String?) ?? '';
+    final pinned = (c['is_pinned'] as bool?) ?? false;
+    final canDelete = c['user_id'] == _me || _isOwner;
+    showModalBottomSheet(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 14, 12, 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  for (final e in _reactions)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(24),
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        _setReaction(c, e);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Text(e, style: const TextStyle(fontSize: 30)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            if (body.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.copy),
+                title: const Text('Copy'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  Clipboard.setData(ClipboardData(text: body));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('কপি করা হয়েছে')));
+                },
+              ),
+            if (body.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.ios_share),
+                title: const Text('Share'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  Share.share('@$name: $body');
+                },
+              ),
+            if (!isReply)
+              ListTile(
+                leading: const Icon(Icons.reply),
+                title: const Text('Reply'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _setReply(c['id'] as String, name);
+                },
+              ),
+            if (_isOwner && !isReply)
+              ListTile(
+                leading: Icon(pinned ? Icons.push_pin_outlined : Icons.push_pin),
+                title: Text(pinned ? 'Unpin' : 'Pin'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _togglePin(c);
+                },
+              ),
+            if (canDelete)
+              ListTile(
+                leading:
+                    const Icon(Icons.delete_outline, color: Colors.redAccent),
+                title: const Text('Delete',
+                    style: TextStyle(color: Colors.redAccent)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _delete(c['id'] as String);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _delete(String id) async {
@@ -309,7 +420,15 @@ class _CommentsSheetState extends State<CommentsSheet> {
         (p?['username'] ?? p?['full_name'] ?? p?['name'] ?? 'user').toString();
     final avatarUrl = (p?['avatar_url'] ?? p?['avatar'] ?? p?['photo_url']) as String?;
     final likes = (c['comment_likes'] as List?) ?? [];
-    final liked = likes.any((l) => l['user_id'] == _me);
+    String? myReaction;
+    final counts = <String, int>{};
+    for (final l in likes) {
+      final r = (l['reaction'] ?? '❤️').toString();
+      counts[r] = (counts[r] ?? 0) + 1;
+      if (l['user_id'] == _me) myReaction = r;
+    }
+    final topReactions = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
     final pinned = (c['is_pinned'] as bool?) ?? false;
     final isMine = c['user_id'] == _me;
     final canDelete = isMine || _isOwner;
@@ -340,7 +459,10 @@ class _CommentsSheetState extends State<CommentsSheet> {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onLongPress: () => _commentMenu(c, name, isReply),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
@@ -387,17 +509,21 @@ class _CommentsSheetState extends State<CommentsSheet> {
                       children: [
                         GestureDetector(
                           onTap: () => _toggleLike(c),
+                          onLongPress: () => _commentMenu(c, name, isReply),
+                          behavior: HitTestBehavior.opaque,
                           child: Row(
                             children: [
-                              Icon(
-                                  liked
-                                      ? Icons.favorite
-                                      : Icons.favorite_border,
-                                  size: 16,
-                                  color: liked
-                                      ? const Color(0xFFFE2C55)
-                                      : Colors.grey),
+                              if (myReaction != null)
+                                Text(myReaction,
+                                    style: const TextStyle(fontSize: 16))
+                              else
+                                const Icon(Icons.favorite_border,
+                                    size: 16, color: Colors.grey),
                               if (likes.isNotEmpty) ...[
+                                const SizedBox(width: 4),
+                                for (final e in topReactions.take(3))
+                                  Text(e.key,
+                                      style: const TextStyle(fontSize: 12)),
                                 const SizedBox(width: 3),
                                 Text('${likes.length}',
                                     style: const TextStyle(
@@ -418,6 +544,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
                       ],
                     ),
                   ],
+                ),
                 ),
               ),
               if (canDelete || (_isOwner && !isReply))
