@@ -59,6 +59,21 @@ class _AuthScreenState extends State<AuthScreen> {
   void _msg(String m) => ScaffoldMessenger.of(context)
       .showSnackBar(SnackBar(content: Text(m)));
 
+  bool _googleBusy = false;
+
+  Future<void> _googleSignIn() async {
+    setState(() => _googleBusy = true);
+    try {
+      await supabase.auth.signInWithOAuth(
+        OAuthProvider.google,
+        redirectTo: 'io.supabase.chomok://login-callback/',
+      );
+    } catch (e) {
+      _msg('Google sign-in শুরু করা যায়নি');
+    }
+    if (mounted) setState(() => _googleBusy = false);
+  }
+
   Future<void> _submit() async {
     final email = _email.text.trim();
     final pass = _pass.text;
@@ -138,6 +153,28 @@ class _AuthScreenState extends State<AuthScreen> {
                 child: Text(_login
                     ? 'নতুন? অ্যাকাউন্ট খুলুন'
                     : 'আগে থেকেই অ্যাকাউন্ট আছে? লগইন'),
+              ),
+              const SizedBox(height: 12),
+              const Row(
+                children: [
+                  Expanded(child: Divider()),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    child: Text('অথবা', style: TextStyle(color: Colors.grey)),
+                  ),
+                  Expanded(child: Divider()),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _googleBusy ? null : _googleSignIn,
+                  icon: const Icon(Icons.g_mobiledata, size: 28),
+                  label: Text(_googleBusy
+                      ? 'অপেক্ষা করুন...'
+                      : 'Google দিয়ে লগইন করুন'),
+                ),
               ),
             ],
           ),
