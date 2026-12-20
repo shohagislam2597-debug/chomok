@@ -1,0 +1,523 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'config.dart';
+import 'profile.dart';
+import 'chat.dart' show timeAgoShort;
+
+const _stickers = ['❤️', '😂', '🔥', '👏', '😮', '😢', '🎉', '💯'];
+
+class CommentsSheet extends StatefulWidget {
+  final String videoId;
+  final String videoOwnerId;
+  final VoidCallback onAdded;
+  const CommentsSheet(
+      {super.key,
+      required this.videoId,
+      required this.videoOwnerId,
+      required this.onAdded});
+
+  @override
+  State<CommentsSheet> createState() => _CommentsSheetState();
+}
+
+class _CommentsSheetState extends State<CommentsSheet> {
+  final _ctrl = TextEditingController();
+  final _focus = FocusNode();
+  List<Map<String, dynamic>> _flat = [];
+  bool _loading = true;
+  bool _sending = false;
+  bool _showEmoji = false;
+  XFile? _image;
+  String? _replyToId;
+  String? _replyToName;
+  late final String _me;
+
+  @override
+  void initState() {
+    super.initState();
+    _me = supabase.auth.currentUser!.id;
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  bool get _isOwner => widget.videoOwnerId == _me;
+
+  void _showError(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        duration: const Duration(seconds: 8),
+      ),
+    );
+  }
+
+  Future<void> _load() async {
+    // একটা কোয়েরি ফেইল করলে সহজ কোয়েরি দিয়ে চেষ্টা করবে,
+    // যাতে অন্তত কমেন্টগুলো দেখা যায়।
+    final queries = [
+      'id, body, image_url, parent_id, is_pinned, created_at, user_id, profiles!user_id(username, avatar_url), comment_likes(user_id)',
+      'id, body, image_url, parent_id, is_pinned, created_at, user_id, profiles!user_id(username, avatar_url)',
+      'id, body, image_url, parent_id, is_pinned, created_at, user_id',
+      '*',
+    ];
+    Object? lastError;
+    bool ok = false;
+    for (final q in queries) {
+      try {
+        final data = await supabase
+            .from('comments')
+            .select(q)
+            .eq('video_id', widget.videoId)
+            .order('created_at', ascending: true);
+        _flat = List<Map<String, dynamic>>.from(data);
+        ok = true;
+        break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (!ok && lastError != null) {
+      _showError('লোড হয়নি: $lastError');
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  List<Map<String, dynamic>> get _topLevel {
+    final top = _flat.where((c) => c['parent_id'] == null).toList();
+    top.sort((a, b) {
+      final pa = (a['is_pinned'] as bool?) ?? false;
+      final pb = (b['is_pinned'] as bool?) ?? false;
+      if (pa != pb) return pa ? -1 : 1;
+      return (b['created_at'] as String).compareTo(a['created_at'] as String);
+    });
+    return top;
+  }
+
+  List<Map<String, dynamic>> _repliesOf(String id) {
+    return _flat.where((c) => c['parent_id'] == id).toList()
+      ..sort((a, b) =>
+          (a['created_at'] as String).compareTo(b['created_at'] as String));
+  }
+
+  Future<void> _pickImage() async {
+    final f = await ImagePicker().pickImage(
+        source: ImageSource.gallery, maxWidth: 1080, imageQuality: 80);
+    if (f != null) setState(() => _image = f);
+  }
+
+  void _setReply(String id, String name) {
+    setState(() {
+      _replyToId = id;
+      _replyToName = name;
+    });
+    _focus.requestFocus();
+  }
+
+  Future<void> _send() async {
+    final text = _ctrl.text.trim();
+    if (text.isEmpty && _image == null) return;
+    setState(() => _sending = true);
+    try {
+      String? imageUrl;
+      if (_image != null) {
+        final path = '$_me/${DateTime.now().millisecondsSinceEpoch}.jpg';
+        await supabase.storage.from('comment-images').upload(
+              path,
+              File(_image!.path),
+              fileOptions: const FileOptions(contentType: 'image/jpeg'),
+            );
+        imageUrl = supabase.storage.from('comment-images').getPublicUrl(path);
+      }
+      final row = <String, dynamic>{
+        'video_id': widget.videoId,
+        'user_id': _me,
+        'body': text,
+      };
+      if (imageUrl != null) row['image_url'] = imageUrl;
+      if (_replyToId != null) row['parent_id'] = _replyToId;
+
+      await supabase.from('comments').insert(row);
+
+      _ctrl.clear();
+      if (mounted) {
+        setState(() {
+          _image = null;
+          _replyToId = null;
+          _replyToName = null;
+        });
+      }
+      widget.onAdded();
+      await _load();
+    } catch (e) {
+      _showError('পাঠানো যায়নি: $e');
+    }
+    if (mounted) setState(() => _sending = false);
+  }
+
+  Future<void> _toggleLike(Map<String, dynamic> c) async {
+    final likes = (c['comment_likes'] as List?) ?? [];
+    final liked = likes.any((l) => l['user_id'] == _me);
+    setState(() {
+      if (liked) {
+        likes.removeWhere((l) => l['user_id'] == _me);
+      } else {
+        likes.add({'user_id': _me});
+      }
+      c['comment_likes'] = likes;
+    });
+    try {
+      if (liked) {
+        await supabase
+            .from('comment_likes')
+            .delete()
+            .eq('user_id', _me)
+            .eq('comment_id', c['id']);
+      } else {
+        await supabase
+            .from('comment_likes')
+            .insert({'user_id': _me, 'comment_id': c['id']});
+      }
+    } catch (e) {
+      _showError('লাইক হয়নি: $e');
+    }
+  }
+
+  Future<void> _delete(String id) async {
+    try {
+      await supabase.from('comments').delete().eq('id', id);
+      setState(() =>
+          _flat.removeWhere((c) => c['id'] == id || c['parent_id'] == id));
+    } catch (e) {
+      _showError('মোছা যায়নি: $e');
+    }
+  }
+
+  Future<void> _togglePin(Map<String, dynamic> c) async {
+    final pinned = (c['is_pinned'] as bool?) ?? false;
+    try {
+      if (!pinned) {
+        for (final other in _topLevel) {
+          if (other['is_pinned'] == true) {
+            await supabase
+                .from('comments')
+                .update({'is_pinned': false}).eq('id', other['id']);
+          }
+        }
+      }
+      await supabase
+          .from('comments')
+          .update({'is_pinned': !pinned}).eq('id', c['id']);
+      await _load();
+    } catch (e) {
+      _showError('পিন করা যায়নি: $e');
+    }
+  }
+
+  Future<void> _goToProfile(String username) async {
+    try {
+      final p = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('username', username)
+          .maybeSingle();
+      if (p == null) {
+        _showError('ইউজার পাওয়া যায়নি');
+        return;
+      }
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => ProfileScreen(userId: p['id'] as String)),
+      );
+    } catch (e) {
+      _showError('প্রোফাইল খোলা যায়নি: $e');
+    }
+  }
+
+  Widget _bodyText(String text) {
+    final parts = text.split(RegExp(r'(\s+)'));
+    return RichText(
+      text: TextSpan(
+        style: const TextStyle(color: Colors.white, fontSize: 14),
+        children: parts.map((p) {
+          if (p.startsWith('@') && p.length > 1) {
+            final name = p.substring(1);
+            return TextSpan(
+              text: p,
+              style: const TextStyle(
+                  color: Colors.lightBlueAccent, fontWeight: FontWeight.bold),
+              recognizer: TapGestureRecognizer()
+                ..onTap = () => _goToProfile(name),
+            );
+          }
+          return TextSpan(text: p);
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _commentTile(Map<String, dynamic> c, {bool isReply = false}) {
+    final p = c['profiles'] as Map?;
+    final name = (p?['username'] ?? 'user') as String;
+    final avatarUrl = p?['avatar_url'] as String?;
+    final likes = (c['comment_likes'] as List?) ?? [];
+    final liked = likes.any((l) => l['user_id'] == _me);
+    final pinned = (c['is_pinned'] as bool?) ?? false;
+    final isMine = c['user_id'] == _me;
+    final canDelete = isMine || _isOwner;
+    final imageUrl = c['image_url'] as String?;
+    final body = (c['body'] as String?) ?? '';
+    final replies =
+        isReply ? <Map<String, dynamic>>[] : _repliesOf(c['id'] as String);
+
+    return Padding(
+      padding: EdgeInsets.only(left: isReply ? 40 : 0, top: 10, right: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(
+                radius: isReply ? 14 : 18,
+                backgroundImage:
+                    avatarUrl != null ? NetworkImage(avatarUrl) : null,
+                child: avatarUrl == null
+                    ? Text(name.isEmpty ? '?' : name[0].toUpperCase(),
+                        style: const TextStyle(fontSize: 12))
+                    : null,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text('@$name',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 13)),
+                        const SizedBox(width: 6),
+                        Text(timeAgoShort(c['created_at'] as String?),
+                            style: const TextStyle(
+                                color: Colors.grey, fontSize: 11)),
+                        if (pinned) ...[
+                          const SizedBox(width: 6),
+                          const Icon(Icons.push_pin,
+                              size: 12, color: Colors.amber),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    if (body.isNotEmpty) _bodyText(body),
+                    if (imageUrl != null) ...[
+                      const SizedBox(height: 6),
+                      GestureDetector(
+                        onTap: () => showDialog(
+                          context: context,
+                          builder: (_) => Dialog(
+                            backgroundColor: Colors.black,
+                            child: InteractiveViewer(
+                                child: Image.network(imageUrl)),
+                          ),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.network(imageUrl,
+                              height: 140, fit: BoxFit.cover),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        GestureDetector(
+                          onTap: () => _toggleLike(c),
+                          child: Row(
+                            children: [
+                              Icon(
+                                  liked
+                                      ? Icons.favorite
+                                      : Icons.favorite_border,
+                                  size: 16,
+                                  color: liked
+                                      ? const Color(0xFFFE2C55)
+                                      : Colors.grey),
+                              if (likes.isNotEmpty) ...[
+                                const SizedBox(width: 3),
+                                Text('${likes.length}',
+                                    style: const TextStyle(
+                                        color: Colors.grey, fontSize: 12)),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (!isReply) ...[
+                          const SizedBox(width: 16),
+                          GestureDetector(
+                            onTap: () => _setReply(c['id'] as String, name),
+                            child: const Text('Reply',
+                                style: TextStyle(
+                                    color: Colors.grey, fontSize: 12)),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              if (canDelete || (_isOwner && !isReply))
+                PopupMenuButton<String>(
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.more_horiz,
+                      size: 18, color: Colors.grey),
+                  onSelected: (v) {
+                    if (v == 'delete') _delete(c['id'] as String);
+                    if (v == 'pin') _togglePin(c);
+                  },
+                  itemBuilder: (_) => [
+                    if (_isOwner && !isReply)
+                      PopupMenuItem(
+                          value: 'pin', child: Text(pinned ? 'Unpin' : 'Pin')),
+                    if (canDelete)
+                      const PopupMenuItem(
+                          value: 'delete', child: Text('Delete')),
+                  ],
+                ),
+            ],
+          ),
+          for (final r in replies) _commentTile(r, isReply: true),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding:
+          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.75,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('Comments',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _topLevel.isEmpty
+                      ? const Center(child: Text('এখনো কোনো মন্তব্য নেই'))
+                      : ListView(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          children: [
+                            for (final c in _topLevel) _commentTile(c)
+                          ],
+                        ),
+            ),
+            if (_replyToId != null)
+              Container(
+                width: double.infinity,
+                color: Colors.grey.shade900,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                        child: Text('Replying to @$_replyToName',
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.grey))),
+                    GestureDetector(
+                      onTap: () => setState(() {
+                        _replyToId = null;
+                        _replyToName = null;
+                      }),
+                      child:
+                          const Icon(Icons.close, size: 16, color: Colors.grey),
+                    ),
+                  ],
+                ),
+              ),
+            if (_image != null)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.file(File(_image!.path),
+                          height: 50, width: 50, fit: BoxFit.cover),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => setState(() => _image = null),
+                    ),
+                  ],
+                ),
+              ),
+            if (_showEmoji)
+              SizedBox(
+                height: 46,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  children: [
+                    for (final e in _stickers)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: InkWell(
+                          onTap: () => setState(() => _ctrl.text += e),
+                          child: Text(e, style: const TextStyle(fontSize: 24)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 4, 4, 8),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () => setState(() => _showEmoji = !_showEmoji),
+                    icon: const Icon(Icons.emoji_emotions_outlined),
+                  ),
+                  IconButton(
+                    onPressed: _pickImage,
+                    icon: const Icon(Icons.image_outlined),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _ctrl,
+                      focusNode: _focus,
+                      decoration:
+                          const InputDecoration(hintText: 'Add comment...'),
+                    ),
+                  ),
+                  IconButton(
+                      onPressed: _sending ? null : _send,
+                      icon: const Icon(Icons.send)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
