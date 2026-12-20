@@ -9,7 +9,7 @@ import 'profile.dart';
 import 'search.dart';
 
 const feedSelect =
-    '*, profiles!user_id(username), likes(user_id), comments(id), bookmarks(user_id), shares(id)';
+    '*, profiles!user_id(username, avatar_url), likes(user_id), comments(id), bookmarks(user_id), shares(id)';
 
 const List<Shadow> _shadow = [Shadow(blurRadius: 6, color: Colors.black87)];
 
@@ -430,6 +430,8 @@ class _VideoCardState extends State<VideoCard>
 
   Widget _avatar(String username) {
     final initial = username.isEmpty ? '?' : username[0].toUpperCase();
+    final avatarUrl =
+        (widget.video['profiles'] as Map?)?['avatar_url'] as String?;
     return Padding(
       padding: const EdgeInsets.only(bottom: 26),
       child: Stack(
@@ -444,8 +446,13 @@ class _VideoCardState extends State<VideoCard>
               child: CircleAvatar(
                 radius: 24,
                 backgroundColor: Colors.grey.shade800,
-                child: Text(initial,
-                    style: const TextStyle(fontSize: 20, color: Colors.white)),
+                backgroundImage:
+                    avatarUrl != null ? NetworkImage(avatarUrl) : null,
+                child: avatarUrl == null
+                    ? Text(initial,
+                        style:
+                            const TextStyle(fontSize: 20, color: Colors.white))
+                    : null,
               ),
             ),
           ),
@@ -470,6 +477,8 @@ class _VideoCardState extends State<VideoCard>
 
   Widget _discWidget(String username) {
     final initial = username.isEmpty ? '?' : username[0].toUpperCase();
+    final avatarUrl =
+        (widget.video['profiles'] as Map?)?['avatar_url'] as String?;
     return RotationTransition(
       turns: _disc,
       child: Container(
@@ -484,8 +493,12 @@ class _VideoCardState extends State<VideoCard>
           child: CircleAvatar(
             radius: 11,
             backgroundColor: Colors.pinkAccent,
-            child: Text(initial,
-                style: const TextStyle(fontSize: 11, color: Colors.white)),
+            backgroundImage:
+                avatarUrl != null ? NetworkImage(avatarUrl) : null,
+            child: avatarUrl == null
+                ? Text(initial,
+                    style: const TextStyle(fontSize: 11, color: Colors.white))
+                : null,
           ),
         ),
       ),
