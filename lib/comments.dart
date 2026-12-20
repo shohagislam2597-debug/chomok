@@ -156,10 +156,28 @@ class _CommentsSheetState extends State<CommentsSheet> {
     return top;
   }
 
-  List<Map<String, dynamic>> _repliesOf(String id) {
-    return _flat.where((c) => c['parent_id'] == id).toList()
-      ..sort((a, b) =>
-          (a['created_at'] as String).compareTo(b['created_at'] as String));
+  /// একটা কমেন্টের নিচের সব রিপ্লাই (রিপ্লাইয়ের রিপ্লাইসহ, যত গভীরেই হোক),
+  /// সময়ের ক্রমে সমান লাইনে।
+  List<Map<String, dynamic>> _threadOf(String rootId) {
+    final out = <Map<String, dynamic>>[];
+    final seen = <String>{rootId};
+    var frontier = <String>{rootId};
+    while (frontier.isNotEmpty) {
+      final next = <String>{};
+      for (final c in _flat) {
+        final pid = c['parent_id']?.toString();
+        final id = c['id'].toString();
+        if (pid != null && frontier.contains(pid) && !seen.contains(id)) {
+          seen.add(id);
+          next.add(id);
+          out.add(c);
+        }
+      }
+      frontier = next;
+    }
+    out.sort((a, b) =>
+        (a['created_at'] as String).compareTo(b['created_at'] as String));
+    return out;
   }
 
   Future<void> _pickImage() async {
@@ -168,10 +186,15 @@ class _CommentsSheetState extends State<CommentsSheet> {
     if (f != null) setState(() => _image = f);
   }
 
-  void _setReply(String id, String name) {
+  void _setReply(String id, String name, {bool prefill = false}) {
     setState(() {
       _replyToId = id;
       _replyToName = name;
+      if (prefill) {
+        final t = '@$name ';
+        _ctrl.text = t;
+        _ctrl.selection = TextSelection.collapsed(offset: t.length);
+      }
     });
     _focus.requestFocus();
   }
@@ -304,15 +327,14 @@ class _CommentsSheetState extends State<CommentsSheet> {
                   Share.share('@$name: $body');
                 },
               ),
-            if (!isReply)
-              ListTile(
-                leading: const Icon(Icons.reply),
-                title: const Text('Reply'),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  _setReply(c['id'] as String, name);
-                },
-              ),
+            ListTile(
+              leading: const Icon(Icons.reply),
+              title: const Text('Reply'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _setReply(c['id'] as String, name, prefill: isReply);
+              },
+            ),
             if (_isOwner && !isReply)
               ListTile(
                 leading: Icon(pinned ? Icons.push_pin_outlined : Icons.push_pin),
@@ -341,9 +363,9 @@ class _CommentsSheetState extends State<CommentsSheet> {
 
   Future<void> _delete(String id) async {
     try {
-      await supabase.from('comments').delete().eq('id', id);
-      setState(() =>
-          _flat.removeWhere((c) => c['id'] == id || c['parent_id'] == id));
+      final ids = <String>[id, ..._threadOf(id).map((c) => c['id'].toString())];
+      await supabase.from('comments').delete().inFilter('id', ids);
+      setState(() => _flat.removeWhere((c) => ids.contains(c['id'].toString())));
     } catch (e) {
       _showError('মোছা যায়নি: $e');
     }
@@ -435,7 +457,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
     final imageUrl = c['image_url'] as String?;
     final body = (c['body'] as String?) ?? '';
     final replies =
-        isReply ? <Map<String, dynamic>>[] : _repliesOf(c['id'] as String);
+        isReply ? <Map<String, dynamic>>[] : _threadOf(c['id'].toString());
 
     return Padding(
       padding: EdgeInsets.only(left: isReply ? 40 : 0, top: 10, right: 8),
@@ -532,15 +554,14 @@ class _CommentsSheetState extends State<CommentsSheet> {
                             ],
                           ),
                         ),
-                        if (!isReply) ...[
-                          const SizedBox(width: 16),
-                          GestureDetector(
-                            onTap: () => _setReply(c['id'] as String, name),
-                            child: const Text('Reply',
-                                style: TextStyle(
-                                    color: Colors.grey, fontSize: 12)),
-                          ),
-                        ],
+                        const SizedBox(width: 16),
+                        GestureDetector(
+                          onTap: () => _setReply(c['id'] as String, name,
+                              prefill: isReply),
+                          child: const Text('Reply',
+                              style:
+                                  TextStyle(color: Colors.grey, fontSize: 12)),
+                        ),
                       ],
                     ),
                   ],
