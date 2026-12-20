@@ -8,6 +8,7 @@ import 'config.dart';
 import 'profile.dart';
 import 'search.dart';
 import 'blocked.dart';
+import 'comments.dart';
 
 const feedSelect =
     '*, profiles!user_id(username, avatar_url), likes(user_id), comments(id), bookmarks(user_id), shares(id)';
@@ -379,8 +380,9 @@ class _VideoCardState extends State<VideoCard>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _CommentsSheet(
+      builder: (_) => CommentsSheet(
         videoId: widget.video['id'] as String,
+        videoOwnerId: _creatorId,
         onAdded: () {
           if (mounted) setState(() => _comments++);
         },
@@ -766,109 +768,6 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _CommentsSheet extends StatefulWidget {
-  final String videoId;
-  final VoidCallback onAdded;
-  const _CommentsSheet({required this.videoId, required this.onAdded});
-
-  @override
-  State<_CommentsSheet> createState() => _CommentsSheetState();
-}
-
-class _CommentsSheetState extends State<_CommentsSheet> {
-  final _ctrl = TextEditingController();
-  List<Map<String, dynamic>> _items = [];
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final data = await supabase
-          .from('comments')
-          .select('body, created_at, profiles!user_id(username)')
-          .eq('video_id', widget.videoId)
-          .order('created_at', ascending: false);
-      _items = List<Map<String, dynamic>>.from(data);
-    } catch (_) {}
-    if (mounted) setState(() => _loading = false);
-  }
-
-  Future<void> _send() async {
-    final text = _ctrl.text.trim();
-    if (text.isEmpty) return;
-    _ctrl.clear();
-    try {
-      await supabase.from('comments').insert({
-        'video_id': widget.videoId,
-        'user_id': supabase.auth.currentUser!.id,
-        'body': text,
-      });
-      widget.onAdded();
-      await _load();
-    } catch (_) {}
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: SizedBox(
-        height: 420,
-        child: Column(
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(14),
-              child: Text('Comments',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _items.isEmpty
-                      ? const Center(child: Text('এখনো কোনো মন্তব্য নেই'))
-                      : ListView.builder(
-                          itemCount: _items.length,
-                          itemBuilder: (_, i) {
-                            final c = _items[i];
-                            final name =
-                                (c['profiles'] as Map?)?['username'] ?? 'user';
-                            return ListTile(
-                              dense: true,
-                              title: Text('@$name',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold)),
-                              subtitle: Text(c['body'] as String),
-                            );
-                          },
-                        ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 4, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _ctrl,
-                      decoration:
-                          const InputDecoration(hintText: 'Add comment...'),
-                    ),
-                  ),
-                  IconButton(onPressed: _send, icon: const Icon(Icons.send)),
-                ],
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
