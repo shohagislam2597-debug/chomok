@@ -265,7 +265,7 @@ class _VideoCardState extends State<VideoCard>
   void _countView() {
     if (_viewCounted) return;
     _viewCounted = true;
-    supabase.rpc('increment_views', params: {'vid': widget.video['id']}).catchError((_) {});
+    supabase.rpc('increment_views', params: {'vid': widget.video['id'].toString()}).catchError((_) {});
   }
 
   @override

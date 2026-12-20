@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'config.dart';
 import 'chat.dart';
 import 'people.dart';
-import 'upload.dart';
+import 'stories.dart';
 
 Future<List<Map<String, dynamic>>> loadInboxItems() async {
   final me = supabase.auth.currentUser!.id;
@@ -94,6 +94,7 @@ class _InboxScreenState extends State<InboxScreen> {
   List<Map<String, dynamic>> _items = [];
   List<Map<String, dynamic>> _convos = [];
   List<Map<String, dynamic>> _following = [];
+  List<StoryGroup> _stories = [];
   Set<String> _followingIds = {};
   Map<String, dynamic>? _meProfile;
   int _newCount = 0;
@@ -158,6 +159,11 @@ class _InboxScreenState extends State<InboxScreen> {
       } else {
         _following = [];
       }
+    } catch (_) {}
+
+    // স্টোরি
+    try {
+      _stories = await loadStoryGroups();
     } catch (_) {}
 
     // মেসেজ
@@ -277,39 +283,106 @@ class _InboxScreenState extends State<InboxScreen> {
     );
   }
 
+  Future<void> _openStories(List<StoryGroup> list, int index) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+          builder: (_) => StoryViewer(groups: list, initialIndex: index)),
+    );
+    _load();
+  }
+
+  Future<void> _createStory() async {
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const CreateStoryScreen()),
+    );
+    if (ok == true) _load();
+  }
+
+  Widget _ring({required bool unseen, required Widget child}) {
+    return Container(
+      padding: const EdgeInsets.all(3.5),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: unseen
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFFFF4D8D), Color(0xFF7C4DFF)])
+            : null,
+        color: unseen ? null : Colors.white24,
+      ),
+      child: Container(
+        padding: const EdgeInsets.all(2.5),
+        decoration:
+            const BoxDecoration(color: Colors.black, shape: BoxShape.circle),
+        child: child,
+      ),
+    );
+  }
+
   Widget _storiesRow() {
     final meName = (_meProfile?['username'] ?? 'me').toString();
     final meAvatar = _meProfile?['avatar_url'] as String?;
+    StoryGroup? mineG;
+    final others = <StoryGroup>[];
+    for (final g in _stories) {
+      if (g.userId == _me) {
+        mineG = g;
+      } else {
+        others.add(g);
+      }
+    }
+    final mine = mineG;
+    final ordered = <StoryGroup>[if (mine != null) mine, ...others];
+    final storyUserIds = others.map((g) => g.userId).toSet();
+
     return SizedBox(
       height: 128,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         children: [
-          // Create
-          GestureDetector(
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (ctx) => Scaffold(
-                  appBar: AppBar(),
-                  body: UploadScreen(onDone: () => Navigator.pop(ctx)),
-                ),
-              ),
-            ),
-            child: Container(
-              width: 84,
-              margin: const EdgeInsets.symmetric(horizontal: 4),
-              child: Column(
-                children: [
-                  const SizedBox(height: 8),
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      _avatar(meName, meAvatar, 39),
-                      Positioned(
-                        right: -2,
-                        bottom: -2,
+          // আমার স্টোরি / Create
+          Container(
+            width: 84,
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            child: Column(
+              children: [
+                const SizedBox(height: 2),
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    GestureDetector(
+                      onTap: () =>
+                          mine != null ? _openStories(ordered, 0) : _createStory(),
+                      child: mine != null
+                          ? _ring(
+                              unseen: !mine.allSeen,
+                              child: CircleAvatar(
+                                radius: 35,
+                                backgroundColor: Colors.grey.shade800,
+                                backgroundImage: meAvatar != null
+                                    ? NetworkImage(meAvatar)
+                                    : null,
+                                child: meAvatar == null
+                                    ? Text(meName.isEmpty
+                                        ? '?'
+                                        : meName[0].toUpperCase())
+                                    : null,
+                              ),
+                            )
+                          : Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: _avatar(meName, meAvatar, 39),
+                            ),
+                    ),
+                    Positioned(
+                      right: mine != null ? 0 : -2,
+                      bottom: mine != null ? 0 : -2,
+                      child: GestureDetector(
+                        onTap: _createStory,
                         child: Container(
                           width: 28,
                           height: 28,
@@ -322,18 +395,56 @@ class _InboxScreenState extends State<InboxScreen> {
                               size: 18, color: Colors.white),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  const Text('Create',
-                      maxLines: 1, style: TextStyle(fontSize: 14)),
-                ],
-              ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: mine != null ? 6 : 8),
+                Text(mine != null ? 'Your story' : 'Create',
+                    maxLines: 1, style: const TextStyle(fontSize: 14)),
+              ],
             ),
           ),
+          // যাদের স্টোরি আছে
+          for (final g in others) _storyGroupItem(g, ordered),
+          // বাকি ফলো করা ইউজার (চ্যাটের জন্য)
           for (final u in _following)
-            _storyItem(u),
+            if (!storyUserIds.contains(u['id'].toString())) _storyItem(u),
         ],
+      ),
+    );
+  }
+
+  Widget _storyGroupItem(StoryGroup g, List<StoryGroup> ordered) {
+    return GestureDetector(
+      onTap: () => _openStories(ordered, ordered.indexOf(g)),
+      onLongPress: () => _openChat(g.userId, g.name),
+      child: Container(
+        width: 84,
+        margin: const EdgeInsets.symmetric(horizontal: 4),
+        child: Column(
+          children: [
+            const SizedBox(height: 2),
+            _ring(
+              unseen: !g.allSeen,
+              child: CircleAvatar(
+                radius: 35,
+                backgroundColor: Colors.grey.shade800,
+                backgroundImage:
+                    g.avatar != null ? NetworkImage(g.avatar!) : null,
+                child: g.avatar == null
+                    ? Text(g.name.isEmpty ? '?' : g.name[0].toUpperCase())
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(g.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: g.allSeen ? FontWeight.normal : FontWeight.w700)),
+          ],
+        ),
       ),
     );
   }
