@@ -6,6 +6,7 @@ import 'feed.dart';
 import 'upload.dart';
 import 'profile.dart';
 import 'inbox.dart';
+import 'dart:async';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -194,11 +195,29 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _i = 0;
   int _unread = 0;
+  Timer? _presenceTimer;
 
   @override
   void initState() {
     super.initState();
     _refreshUnread();
+    _touchPresence();
+    _presenceTimer =
+        Timer.periodic(const Duration(seconds: 25), (_) => _touchPresence());
+  }
+
+  @override
+  void dispose() {
+    _presenceTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _touchPresence() async {
+    try {
+      await supabase.from('profiles').update({
+        'last_seen_at': DateTime.now().toUtc().toIso8601String()
+      }).eq('id', supabase.auth.currentUser!.id);
+    } catch (_) {}
   }
 
   Future<void> _refreshUnread() async {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'config.dart';
+import 'chat.dart';
 
 Future<List<Map<String, dynamic>>> loadInboxItems() async {
   final me = supabase.auth.currentUser!.id;
@@ -87,7 +88,9 @@ class InboxScreen extends StatefulWidget {
   State<InboxScreen> createState() => _InboxScreenState();
 }
 
-class _InboxScreenState extends State<InboxScreen> {
+class _InboxScreenState extends State<InboxScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabs = TabController(length: 2, vsync: this);
   List<Map<String, dynamic>> _items = [];
   bool _loading = true;
   String? _error;
@@ -96,6 +99,12 @@ class _InboxScreenState extends State<InboxScreen> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -111,52 +120,65 @@ class _InboxScreenState extends State<InboxScreen> {
     if (mounted) setState(() => _loading = false);
   }
 
+  Widget _activity() {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_error != null) {
+      return Center(
+          child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(_error!, textAlign: TextAlign.center)));
+    }
+    if (_items.isEmpty) {
+      return const Center(child: Text('এখনো কোনো নোটিফিকেশন নেই'));
+    }
+    return ListView.builder(
+      itemCount: _items.length,
+      itemBuilder: (_, i) {
+        final it = _items[i];
+        final at = it['at'] as String;
+        final date = at.length >= 10 ? at.substring(0, 10) : '';
+        IconData icon;
+        Color color;
+        String text;
+        switch (it['type']) {
+          case 'like':
+            icon = Icons.favorite;
+            color = const Color(0xFFFE2C55);
+            text = '@${it['name']} আপনার ভিডিও like করেছে';
+            break;
+          case 'comment':
+            icon = Icons.mode_comment;
+            color = Colors.lightBlueAccent;
+            text = '@${it['name']} comment করেছে: ${it['body']}';
+            break;
+          default:
+            icon = Icons.person_add;
+            color = Colors.greenAccent;
+            text = '@${it['name']} আপনাকে follow করেছে';
+        }
+        return ListTile(
+          leading: Icon(icon, color: color),
+          title: Text(text),
+          subtitle: Text(date),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Inbox')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(
-                  child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(_error!, textAlign: TextAlign.center)))
-              : _items.isEmpty
-                  ? const Center(child: Text('এখনো কোনো নোটিফিকেশন নেই'))
-                  : ListView.builder(
-                      itemCount: _items.length,
-                      itemBuilder: (_, i) {
-                        final it = _items[i];
-                        final at = it['at'] as String;
-                        final date = at.length >= 10 ? at.substring(0, 10) : '';
-                        IconData icon;
-                        Color color;
-                        String text;
-                        switch (it['type']) {
-                          case 'like':
-                            icon = Icons.favorite;
-                            color = const Color(0xFFFE2C55);
-                            text = '@${it['name']} আপনার ভিডিও like করেছে';
-                            break;
-                          case 'comment':
-                            icon = Icons.mode_comment;
-                            color = Colors.lightBlueAccent;
-                            text =
-                                '@${it['name']} comment করেছে: ${it['body']}';
-                            break;
-                          default:
-                            icon = Icons.person_add;
-                            color = Colors.greenAccent;
-                            text = '@${it['name']} আপনাকে follow করেছে';
-                        }
-                        return ListTile(
-                          leading: Icon(icon, color: color),
-                          title: Text(text),
-                          subtitle: Text(date),
-                        );
-                      },
-                    ),
+      appBar: AppBar(
+        title: const Text('Inbox'),
+        bottom: TabBar(
+          controller: _tabs,
+          tabs: const [Tab(text: 'Activity'), Tab(text: 'Messages')],
+        ),
+      ),
+      body: TabBarView(
+        controller: _tabs,
+        children: [_activity(), const ChatListBody()],
+      ),
     );
   }
 }

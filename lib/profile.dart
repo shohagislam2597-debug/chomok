@@ -4,6 +4,7 @@ import 'config.dart';
 import 'feed.dart';
 import 'inbox.dart';
 import 'edit_profile.dart';
+import 'chat.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String? userId;
@@ -351,7 +352,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             child:
                                 Text(_isFollowing ? 'Following' : 'Follow'),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final convoId = await getOrCreateConversation(_id);
+                              if (!context.mounted) return;
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => ChatScreen(
+                                      conversationId: convoId,
+                                      otherUserId: _id,
+                                      otherUsername: username),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.chat_bubble_outline, size: 18),
+                            label: const Text('Message'),
+                          ),
+                          const SizedBox(width: 8),
                           OutlinedButton(
                               onPressed: _share, child: const Text('Share')),
                         ],
