@@ -18,6 +18,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late final TextEditingController _bio;
   String? _avatarUrl;
   XFile? _newAvatar;
+  XFile? _newCover;
+  String? _coverUrl;
   bool _busy = false;
 
   @override
@@ -29,6 +31,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         TextEditingController(text: (widget.profile['username'] ?? '') as String);
     _bio = TextEditingController(text: (widget.profile['bio'] ?? '') as String);
     _avatarUrl = widget.profile['avatar_url'] as String?;
+    _coverUrl = widget.profile['cover_url'] as String?;
   }
 
   void _msg(String m) =>
@@ -38,6 +41,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final f = await ImagePicker().pickImage(
         source: ImageSource.gallery, maxWidth: 800, imageQuality: 85);
     if (f != null) setState(() => _newAvatar = f);
+  }
+
+  Future<void> _pickCover() async {
+    final f = await ImagePicker().pickImage(
+        source: ImageSource.gallery, maxWidth: 1600, imageQuality: 85);
+    if (f != null) setState(() => _newCover = f);
   }
 
   Future<void> _save() async {
@@ -67,6 +76,23 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         'bio': _bio.text.trim(),
         if (avatarUrl != null) 'avatar_url': avatarUrl,
       }).eq('id', uid);
+      if (_newCover != null) {
+        try {
+          final cpath = '$uid/cover.jpg';
+          await supabase.storage.from('avatars').upload(
+                cpath,
+                File(_newCover!.path),
+                fileOptions:
+                    const FileOptions(upsert: true, contentType: 'image/jpeg'),
+              );
+          final cbase = supabase.storage.from('avatars').getPublicUrl(cpath);
+          await supabase.from('profiles').update({
+            'cover_url': '$cbase?v=${DateTime.now().millisecondsSinceEpoch}'
+          }).eq('id', uid);
+        } catch (_) {
+          _msg('কভার ছবি সেভ হয়নি (SQL চালিয়েছেন কি?)');
+        }
+      }
       if (mounted) Navigator.pop(context, true);
     } on PostgrestException catch (e) {
       if (e.code == '23505') {
@@ -96,6 +122,31 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          GestureDetector(
+            onTap: _pickCover,
+            child: Container(
+              height: 130,
+              margin: const EdgeInsets.only(bottom: 20),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade900,
+                borderRadius: BorderRadius.circular(14),
+                image: _newCover != null
+                    ? DecorationImage(
+                        image: FileImage(File(_newCover!.path)),
+                        fit: BoxFit.cover)
+                    : (_coverUrl != null && _coverUrl!.isNotEmpty
+                        ? DecorationImage(
+                            image: NetworkImage(_coverUrl!), fit: BoxFit.cover)
+                        : null),
+              ),
+              child: const Center(
+                child: Chip(
+                  avatar: Icon(Icons.image_outlined, size: 18),
+                  label: Text('কভার ছবি বদলান'),
+                ),
+              ),
+            ),
+          ),
           Center(
             child: GestureDetector(
               onTap: _pickAvatar,

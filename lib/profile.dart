@@ -1,3 +1,4 @@
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'config.dart';
@@ -208,21 +209,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } catch (_) {}
   }
 
-  Widget _stat(String label, int n, {VoidCallback? onTap}) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: Column(
-            children: [
-              Text('$n',
-                  style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.bold)),
-              Text(label, style: const TextStyle(color: Colors.grey)),
-            ],
-          ),
-        ),
-      );
+  void _msg(String m) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
+  String _fmt(int n) => n
+      .toString()
+      .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (m) => ',');
 
   void _openFollowList(String mode, String title) {
     Navigator.push(
@@ -234,89 +226,446 @@ class _ProfileScreenState extends State<ProfileScreen> {
     ).then((_) => _load());
   }
 
+  Future<void> _togglePin(Map<String, dynamic> v) async {
+    final pinned = v['is_pinned'] == true;
+    try {
+      await supabase
+          .from('videos')
+          .update({'is_pinned': !pinned}).eq('id', v['id']);
+      setState(() => v['is_pinned'] = !pinned);
+    } catch (e) {
+      _msg('পিন করা যায়নি: $e');
+    }
+  }
+
+  Future<void> _deleteVideo(Map<String, dynamic> v) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('ভিডিও মুছবেন?'),
+        content: const Text('মুছলে আর ফিরে পাওয়া যাবে না।'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await supabase.from('videos').delete().eq('id', v['id']);
+      setState(() => _videos.removeWhere((x) => x['id'] == v['id']));
+    } catch (e) {
+      _msg('মোছা যায়নি: $e');
+    }
+  }
+
+  void _videoMenu(Map<String, dynamic> v) {
+    if (!_isMe) return;
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(v['is_pinned'] == true
+                  ? Icons.push_pin_outlined
+                  : Icons.push_pin),
+              title: Text(v['is_pinned'] == true ? 'Unpin' : 'Pin to profile'),
+              onTap: () {
+                Navigator.pop(context);
+                _togglePin(v);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              title: const Text('Delete',
+                  style: TextStyle(color: Colors.redAccent)),
+              onTap: () {
+                Navigator.pop(context);
+                _deleteVideo(v);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Map<String, dynamic>> get _publicVideos {
+    final l = _videos.where((v) => (v['privacy'] ?? 'public') != 'private');
+    final pinned = l.where((v) => v['is_pinned'] == true).toList();
+    final rest = l.where((v) => v['is_pinned'] != true).toList();
+    return [...pinned, ...rest];
+  }
+
+  List<Map<String, dynamic>> get _privateVideos =>
+      _videos.where((v) => v['privacy'] == 'private').toList();
+
   void _openVideo(Map<String, dynamic> v) {
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => Scaffold(
           extendBodyBehindAppBar: true,
-          appBar:
-              AppBar(backgroundColor: Colors.transparent, elevation: 0),
+          appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0),
           body: VideoCard(video: v, active: true),
         ),
       ),
     );
   }
 
-  Widget _gridView(List<Map<String, dynamic>> list, String emptyText) {
-    if (list.isEmpty) return Center(child: Text(emptyText));
-    return GridView.builder(
-      padding: const EdgeInsets.all(2),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        mainAxisSpacing: 2,
-        crossAxisSpacing: 2,
-        childAspectRatio: 0.7,
-      ),
-      itemCount: list.length,
-      itemBuilder: (_, i) {
-        final v = list[i];
-        final views = (v['views'] as num?)?.toInt() ?? 0;
-        return GestureDetector(
-          onTap: () => _openVideo(v),
-          child: Container(
-            color: Colors.grey.shade900,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (v['video_url'] != null)
-                  VideoThumb(url: v['video_url'] as String),
-                Positioned(
-                  left: 6,
-                  bottom: 4,
-                  child: Row(
-                    children: [
-                      const Icon(Icons.play_arrow, size: 16, color: Colors.white),
-                      const SizedBox(width: 2),
-                      Text('$views',
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.white)),
-                    ],
-                  ),
-                ),
-              ],
+  Widget _circleBtn(IconData icon, VoidCallback? onTap, {String? tip}) =>
+      Container(
+        width: 40,
+        height: 40,
+        margin: const EdgeInsets.only(left: 8),
+        decoration:
+            const BoxDecoration(color: Colors.black38, shape: BoxShape.circle),
+        child: IconButton(
+          tooltip: tip,
+          padding: EdgeInsets.zero,
+          onPressed: onTap,
+          icon: Icon(icon, size: 21, color: Colors.white),
+        ),
+      );
+
+  Widget _statItem(String label, int n, VoidCallback? onTap) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.only(right: 22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_fmt(n),
+                  style: const TextStyle(
+                      fontSize: 21, fontWeight: FontWeight.w800)),
+              Text(label,
+                  style: const TextStyle(color: Colors.white60, fontSize: 14)),
+            ],
+          ),
+        ),
+      );
+
+  Widget _header(String username, String displayName, String? avatarUrl) {
+    final coverUrl = _profile?['cover_url'] as String?;
+    final bio = (_profile?['bio'] as String?) ?? '';
+    final top = MediaQuery.of(context).padding.top;
+
+    Widget cover;
+    if (coverUrl != null && coverUrl.isNotEmpty) {
+      cover = Image.network(coverUrl, fit: BoxFit.cover);
+    } else if (avatarUrl != null) {
+      cover = ClipRect(
+        child: ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          child: Image.network(avatarUrl, fit: BoxFit.cover),
+        ),
+      );
+    } else {
+      cover = Container(color: Colors.grey.shade900);
+    }
+
+    final showPlus = _isMe || !_isFollowing;
+
+    return Stack(
+      children: [
+        Positioned.fill(child: cover),
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.black.withOpacity(0.15),
+                  Colors.black.withOpacity(0.55),
+                  Colors.black,
+                ],
+                stops: const [0, 0.55, 1],
+              ),
             ),
           ),
-        );
-      },
+        ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(16, top + 8, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (_isMe)
+                    _circleBtn(Icons.edit_outlined,
+                        _profile == null ? null : _openEdit,
+                        tip: 'Edit profile')
+                  else
+                    _circleBtn(Icons.arrow_back, () => Navigator.maybePop(context)),
+                  const Spacer(),
+                  if (_isMe)
+                    _circleBtn(
+                      Icons.notifications_none,
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => InboxScreen(onSeen: () {})),
+                      ),
+                      tip: 'Inbox',
+                    ),
+                  _circleBtn(Icons.ios_share, _share, tip: 'Share'),
+                  if (_isMe)
+                    _circleBtn(
+                      Icons.menu,
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const SettingsScreen()),
+                      ),
+                      tip: 'Settings',
+                    )
+                  else
+                    Container(
+                      width: 40,
+                      height: 40,
+                      margin: const EdgeInsets.only(left: 8),
+                      decoration: const BoxDecoration(
+                          color: Colors.black38, shape: BoxShape.circle),
+                      child: PopupMenuButton<String>(
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.more_horiz,
+                            size: 21, color: Colors.white),
+                        onSelected: (v) {
+                          if (v == 'block') _toggleBlock();
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'block',
+                            child: Text(_iBlocked ? 'Unblock' : 'Block'),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 56),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          displayName.isNotEmpty ? displayName : username,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 27,
+                              fontWeight: FontWeight.w900,
+                              height: 1.1),
+                        ),
+                        const SizedBox(height: 4),
+                        Text('@$username',
+                            style: const TextStyle(
+                                color: Colors.white60, fontSize: 15)),
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            _statItem('Following', _following,
+                                () => _openFollowList('following', 'Following')),
+                            _statItem('Followers', _followers,
+                                () => _openFollowList('followers', 'Followers')),
+                            _statItem('Likes', _totalLikes, null),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(2.5),
+                        decoration: const BoxDecoration(
+                            color: Colors.white, shape: BoxShape.circle),
+                        child: CircleAvatar(
+                          radius: 42,
+                          backgroundColor: Colors.grey.shade800,
+                          backgroundImage:
+                              avatarUrl != null ? NetworkImage(avatarUrl) : null,
+                          child: avatarUrl == null
+                              ? Text(
+                                  username.isEmpty
+                                      ? '?'
+                                      : username[0].toUpperCase(),
+                                  style: const TextStyle(fontSize: 30))
+                              : null,
+                        ),
+                      ),
+                      if (showPlus)
+                        Positioned(
+                          right: -2,
+                          bottom: -2,
+                          child: GestureDetector(
+                            onTap: _isMe ? _openEdit : _toggleFollow,
+                            child: Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF20D5EC),
+                                shape: BoxShape.circle,
+                                border:
+                                    Border.all(color: Colors.black, width: 2),
+                              ),
+                              child: const Icon(Icons.add,
+                                  size: 19, color: Colors.white),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              GestureDetector(
+                onTap: _isMe ? _openEdit : null,
+                child: Text(
+                  bio.isNotEmpty ? bio : (_isMe ? 'Tap to add bio' : ''),
+                  style: TextStyle(
+                      fontSize: 14.5,
+                      height: 1.35,
+                      color: bio.isNotEmpty ? Colors.white : Colors.white54),
+                ),
+              ),
+              const SizedBox(height: 14),
+              if (_isMe)
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _openEdit,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: Colors.white24,
+                            foregroundColor: Colors.white),
+                        child: const Text('Edit profile'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _share,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: Colors.white24,
+                            foregroundColor: Colors.white),
+                        child: const Text('Share profile'),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _toggleFollow,
+                        style: _isFollowing
+                            ? FilledButton.styleFrom(
+                                backgroundColor: Colors.white24,
+                                foregroundColor: Colors.white)
+                            : FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFFE2C55),
+                                foregroundColor: Colors.white),
+                        child: Text(_isFollowing ? 'Following' : 'Follow'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _openMessage,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: Colors.white24,
+                            foregroundColor: Colors.white),
+                        child: const Text('Message'),
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _listView(List<Map<String, dynamic>> list, String emptyText) {
-    if (list.isEmpty) return Center(child: Text(emptyText));
-    return ListView.separated(
-      itemCount: list.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
-      itemBuilder: (_, i) {
-        final v = list[i];
-        final views = (v['views'] as num?)?.toInt() ?? 0;
-        final likes = (v['likes'] as List?)?.length ?? 0;
-        return ListTile(
-          leading: SizedBox(
-            width: 48,
-            height: 64,
-            child: v['video_url'] != null
-                ? VideoThumb(url: v['video_url'] as String)
-                : const Icon(Icons.play_circle_outline),
+  Widget _tile(Map<String, dynamic> v) {
+    final views = (v['views'] as num?)?.toInt() ?? 0;
+    final pinned = v['is_pinned'] == true;
+    return GestureDetector(
+      onTap: () => _openVideo(v),
+      onLongPress: () => _videoMenu(v),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (v['video_url'] != null)
+            VideoThumb(url: v['video_url'] as String)
+          else
+            Container(color: Colors.grey.shade900),
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 54,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.transparent, Colors.black54],
+                ),
+              ),
+            ),
           ),
-          title: Text((v['caption'] as String?)?.isEmpty ?? true
-              ? '(ক্যাপশন নেই)'
-              : v['caption'] as String,
-              maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: Text('$views views · $likes likes'),
-          onTap: () => _openVideo(v),
-        );
-      },
+          if (pinned)
+            Positioned(
+              left: 6,
+              top: 6,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFE2C55),
+                  borderRadius: BorderRadius.circular(3),
+                ),
+                child: const Text('Pinned',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white)),
+              ),
+            ),
+          Positioned(
+            left: 6,
+            bottom: 5,
+            child: Row(
+              children: [
+                const Icon(Icons.play_arrow_outlined,
+                    size: 20, color: Colors.white),
+                const SizedBox(width: 2),
+                Text(_fmt(views),
+                    style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                        shadows: [Shadow(blurRadius: 4, color: Colors.black54)])),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -355,12 +704,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
     }
 
+    final tabIcons = _isMe
+        ? const [
+            Icons.grid_on_rounded,
+            Icons.lock_outline,
+            Icons.bookmark_border,
+            Icons.favorite_border,
+          ]
+        : const [Icons.grid_on_rounded];
+    final tab = _tab.clamp(0, tabIcons.length - 1);
+
     List<Map<String, dynamic>> list;
     String emptyText;
-    if (_tab == 0) {
-      list = _videos;
+    if (tab == 0) {
+      list = _publicVideos;
       emptyText = 'কোনো ভিডিও নেই';
-    } else if (_tab == 1) {
+    } else if (tab == 1) {
+      list = _privateVideos;
+      emptyText = 'কোনো প্রাইভেট ভিডিও নেই';
+    } else if (tab == 2) {
       list = _savedVideos;
       emptyText = 'কোনো সেভ করা ভিডিও নেই';
     } else {
@@ -369,190 +731,106 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(username.isEmpty ? 'Profile' : '@$username'),
-        actions: [
-          if (_isMe)
-            IconButton(
-              tooltip: 'Inbox',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => InboxScreen(onSeen: () {})),
-              ),
-              icon: const Icon(Icons.notifications_none),
-            ),
-          IconButton(
-              tooltip: 'Share', onPressed: _share, icon: const Icon(Icons.ios_share)),
-          if (_isMe) ...[
-            IconButton(
-              tooltip: 'Edit profile',
-              onPressed: _profile == null ? null : _openEdit,
-              icon: const Icon(Icons.edit),
-            ),
-            IconButton(
-              tooltip: 'Settings',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              ),
-              icon: const Icon(Icons.menu),
-            ),
-          ] else
-            PopupMenuButton<String>(
-              onSelected: (v) {
-                if (v == 'block') _toggleBlock();
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'block',
-                  child: Text(_iBlocked ? 'Unblock' : 'Block'),
-                ),
-              ],
-            ),
-        ],
-      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _profile == null
               ? const Center(child: Text('প্রোফাইল পাওয়া যায়নি'))
-              : Column(
-                  children: [
-                    const SizedBox(height: 16),
-                    CircleAvatar(
-                      radius: 40,
-                      backgroundImage:
-                          avatarUrl != null ? NetworkImage(avatarUrl) : null,
-                      child: avatarUrl == null
-                          ? Text(
-                              username.isEmpty ? '?' : username[0].toUpperCase(),
-                              style: const TextStyle(fontSize: 32))
-                          : null,
-                    ),
-                    const SizedBox(height: 8),
-                    if (displayName.isNotEmpty)
-                      Text(displayName,
-                          style: const TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _stat('Following', _following,
-                            onTap: () => _openFollowList('following', 'Following')),
-                        _stat('Followers', _followers,
-                            onTap: () => _openFollowList('followers', 'Followers')),
-                        _stat('Likes', _totalLikes),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 32),
-                      child: GestureDetector(
-                        onTap: _isMe ? _openEdit : null,
-                        child: Text(
-                          (_profile?['bio'] as String?)?.isNotEmpty == true
-                              ? _profile!['bio'] as String
-                              : (_isMe ? 'Tap to add bio' : ''),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                              color: ((_profile?['bio'] as String?)
-                                          ?.isNotEmpty ??
-                                      false)
-                                  ? Colors.white70
-                                  : Colors.grey),
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
+                          child: _header(username, displayName, avatarUrl)),
+                      SliverPersistentHeader(
+                        pinned: true,
+                        delegate: _TabsDelegate(
+                          icons: tabIcons,
+                          index: tab,
+                          onTap: (i) => setState(() => _tab = i),
+                          bg: Theme.of(context).scaffoldBackgroundColor,
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (_isMe)
-                      OutlinedButton(
-                          onPressed: _openEdit, child: const Text('Edit profile'))
-                    else
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          FilledButton(
-                            onPressed: _toggleFollow,
-                            style: _isFollowing
-                                ? FilledButton.styleFrom(
-                                    backgroundColor: Colors.grey.shade800)
-                                : null,
-                            child:
-                                Text(_isFollowing ? 'Following' : 'Follow'),
+                      if (list.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 60),
+                            child: Align(
+                                alignment: Alignment.topCenter,
+                                child: Text(emptyText,
+                                    style:
+                                        const TextStyle(color: Colors.grey))),
                           ),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            onPressed: _openMessage,
-                            icon: const Icon(Icons.chat_bubble_outline, size: 18),
-                            label: const Text('Message'),
+                        )
+                      else
+                        SliverGrid(
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 1.5,
+                            crossAxisSpacing: 1.5,
+                            childAspectRatio: 0.75,
                           ),
-                          const SizedBox(width: 8),
-                          OutlinedButton(
-                              onPressed: _share, child: const Text('Share')),
-                        ],
-                      ),
-                    const SizedBox(height: 10),
-                    const Divider(height: 1),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextButton(
-                            onPressed: () => setState(() => _tab = 0),
-                            child: Text('Videos',
-                                style: TextStyle(
-                                    fontWeight: _tab == 0
-                                        ? FontWeight.bold
-                                        : FontWeight.normal,
-                                    color: _tab == 0
-                                        ? Colors.white
-                                        : Colors.grey)),
+                          delegate: SliverChildBuilderDelegate(
+                            (_, i) => _tile(list[i]),
+                            childCount: list.length,
                           ),
                         ),
-                        if (_isMe)
-                          Expanded(
-                            child: TextButton(
-                              onPressed: () => setState(() => _tab = 1),
-                              child: Text('Saved',
-                                  style: TextStyle(
-                                      fontWeight: _tab == 1
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: _tab == 1
-                                          ? Colors.white
-                                          : Colors.grey)),
-                            ),
-                          ),
-                        if (_isMe)
-                          Expanded(
-                            child: TextButton(
-                              onPressed: () => setState(() => _tab = 2),
-                              child: Text('Liked',
-                                  style: TextStyle(
-                                      fontWeight: _tab == 2
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: _tab == 2
-                                          ? Colors.white
-                                          : Colors.grey)),
-                            ),
-                          ),
-                        IconButton(
-                          tooltip: 'View',
-                          onPressed: () => setState(() => _isGrid = !_isGrid),
-                          icon: Icon(_isGrid
-                              ? Icons.view_agenda_outlined
-                              : Icons.grid_on),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 1),
-                    Expanded(
-                      child: _isGrid
-                          ? _gridView(list, emptyText)
-                          : _listView(list, emptyText),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
     );
   }
+}
+
+class _TabsDelegate extends SliverPersistentHeaderDelegate {
+  final List<IconData> icons;
+  final int index;
+  final ValueChanged<int> onTap;
+  final Color bg;
+  _TabsDelegate(
+      {required this.icons,
+      required this.index,
+      required this.onTap,
+      required this.bg});
+
+  @override
+  double get minExtent => 48;
+  @override
+  double get maxExtent => 48;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    return Container(
+      color: bg,
+      child: Row(
+        children: [
+          for (var i = 0; i < icons.length; i++)
+            Expanded(
+              child: InkWell(
+                onTap: () => onTap(i),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Spacer(),
+                    Icon(icons[i],
+                        size: 24,
+                        color: i == index ? Colors.white : Colors.white38),
+                    const Spacer(),
+                    Container(
+                      height: 2,
+                      width: 56,
+                      color: i == index ? Colors.white : Colors.transparent,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _TabsDelegate old) => true;
 }
