@@ -7,6 +7,7 @@ import 'package:video_player/video_player.dart';
 import 'config.dart';
 import 'profile.dart';
 import 'search.dart';
+import 'blocked.dart';
 
 const feedSelect =
     '*, profiles!user_id(username, avatar_url), likes(user_id), comments(id), bookmarks(user_id), shares(id)';
@@ -76,10 +77,15 @@ class _FeedScreenState extends State<FeedScreen> {
       } else if (_tab == 1) {
         category = 'community';
       }
+      final blocked = await getBlockedEitherWayIds();
+      if (ids != null) ids = ids.where((id) => !blocked.contains(id)).toList();
       if (ids == null || ids.isNotEmpty) {
         var q = supabase.from('videos').select(feedSelect);
         if (category != null) q = q.eq('category', category);
         if (ids != null) q = q.inFilter('user_id', ids);
+        if (blocked.isNotEmpty) {
+          q = q.not('user_id', 'in', '(${blocked.join(',')})');
+        }
         final data = await q.order('created_at', ascending: false).limit(30);
         result = List<Map<String, dynamic>>.from(data);
       }

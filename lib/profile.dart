@@ -5,6 +5,8 @@ import 'feed.dart';
 import 'inbox.dart';
 import 'edit_profile.dart';
 import 'chat.dart';
+import 'settings.dart';
+import 'blocked.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String? userId;
@@ -29,6 +31,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   int _tab = 0;
   bool _isGrid = true;
   bool _isFollowing = false;
+  bool _iBlocked = false;
+  bool _blockedMe = false;
   bool _loading = true;
 
   @override
@@ -40,7 +44,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _load() async {
     try {
+      if (!_isMe) {
+        _iBlocked = await iBlocked(_id);
+        _blockedMe = await blockedByOther(_id);
+      }
       final p = await supabase.from('profiles').select().eq('id', _id).single();
+      _profile = p;
+      if (!_isMe && (_iBlocked || _blockedMe)) {
+        if (mounted) setState(() => _loading = false);
+        return;
+      }
       final v = await supabase
           .from('videos')
           .select(feedSelect)
@@ -56,7 +69,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
           .eq('follower_id', _id);
       final frl = List<Map<String, dynamic>>.from(fr);
       final vl = List<Map<String, dynamic>>.from(v);
-      _profile = p;
       _videos = vl;
       _followers = frl.length;
       _following = (fg as List).length;
@@ -130,13 +142,68 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _openEdit() async {
     final changed = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(
-          builder: (_) => EditProfileScreen(profile: _profile!)),
+      MaterialPageRoute(builder: (_) => EditProfileScreen(profile: _profile!)),
     );
     if (changed == true) {
       setState(() => _loading = true);
       _load();
     }
+  }
+
+  Future<void> _openMessage() async {
+    if (_iBlocked || _blockedMe) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ব্লক থাকায় মেসেজ পাঠানো যাবে না')));
+      return;
+    }
+    final username = (_profile?['username'] ?? '') as String;
+    final convoId = await getOrCreateConversation(_id);
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(
+            conversationId: convoId, otherUserId: _id, otherUsername: username),
+      ),
+    );
+  }
+
+  Future<void> _toggleBlock() async {
+    final username = (_profile?['username'] ?? '') as String;
+    if (_iBlocked) {
+      try {
+        await unblockUser(_id);
+        setState(() {
+          _iBlocked = false;
+          _loading = true;
+        });
+        _load();
+      } catch (_) {}
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Block'),
+        content: Text('@$username-কে ব্লক করবেন? আপনারা একে অপরের ভিডিও বা মেসেজ দেখতে পাবেন না।'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Block')),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await blockUser(_id);
+      setState(() {
+        _iBlocked = true;
+        _isFollowing = false;
+      });
+    } catch (_) {}
   }
 
   Widget _stat(String label, int n) => Column(
@@ -244,6 +311,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final username = (_profile?['username'] ?? '') as String;
     final displayName = (_profile?['display_name'] as String?) ?? '';
     final avatarUrl = _profile?['avatar_url'] as String?;
+
+    if (!_loading && !_isMe && (_iBlocked || _blockedMe)) {
+      return Scaffold(
+        appBar: AppBar(title: Text(username.isEmpty ? 'Profile' : '@$username')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.block, size: 48, color: Colors.grey),
+                const SizedBox(height: 16),
+                Text(
+                  _blockedMe
+                      ? 'এই অ্যাকাউন্ট থেকে আপনাকে ব্লক করা হয়েছে'
+                      : 'আপনি @$username-কে ব্লক করেছেন',
+                  textAlign: TextAlign.center,
+                ),
+                if (_iBlocked) ...[
+                  const SizedBox(height: 16),
+                  OutlinedButton(
+                      onPressed: _toggleBlock, child: const Text('Unblock')),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     List<Map<String, dynamic>> list;
     String emptyText;
     if (_tab == 0) {
@@ -261,27 +358,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
       appBar: AppBar(
         title: Text(username.isEmpty ? 'Profile' : '@$username'),
         actions: [
-          IconButton(
-            tooltip: 'Inbox',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => InboxScreen(onSeen: () {})),
+          if (_isMe)
+            IconButton(
+              tooltip: 'Inbox',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => InboxScreen(onSeen: () {})),
+              ),
+              icon: const Icon(Icons.notifications_none),
             ),
-            icon: const Icon(Icons.notifications_none),
-          ),
           IconButton(
               tooltip: 'Share', onPressed: _share, icon: const Icon(Icons.ios_share)),
-          if (_isMe)
+          if (_isMe) ...[
             IconButton(
               tooltip: 'Edit profile',
               onPressed: _profile == null ? null : _openEdit,
               icon: const Icon(Icons.edit),
             ),
-          if (_isMe)
             IconButton(
-              tooltip: 'Logout',
-              onPressed: () => supabase.auth.signOut(),
-              icon: const Icon(Icons.logout),
+              tooltip: 'Settings',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              ),
+              icon: const Icon(Icons.menu),
+            ),
+          ] else
+            PopupMenuButton<String>(
+              onSelected: (v) {
+                if (v == 'block') _toggleBlock();
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'block',
+                  child: Text(_iBlocked ? 'Unblock' : 'Block'),
+                ),
+              ],
             ),
         ],
       ),
@@ -354,19 +466,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           const SizedBox(width: 8),
                           OutlinedButton.icon(
-                            onPressed: () async {
-                              final convoId = await getOrCreateConversation(_id);
-                              if (!context.mounted) return;
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => ChatScreen(
-                                      conversationId: convoId,
-                                      otherUserId: _id,
-                                      otherUsername: username),
-                                ),
-                              );
-                            },
+                            onPressed: _openMessage,
                             icon: const Icon(Icons.chat_bubble_outline, size: 18),
                             label: const Text('Message'),
                           ),
