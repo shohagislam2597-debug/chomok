@@ -16,6 +16,9 @@ const feedSelect =
 
 const List<Shadow> _shadow = [Shadow(blurRadius: 6, color: Colors.black87)];
 
+final RouteObserver<ModalRoute<void>> routeObserver =
+    RouteObserver<ModalRoute<void>>();
+
 String _fmt(int n) {
   if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
   if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
@@ -216,7 +219,7 @@ class VideoCard extends StatefulWidget {
 }
 
 class _VideoCardState extends State<VideoCard>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, RouteAware {
   late final VideoPlayerController _c;
   late final AnimationController _disc;
   late final String _me;
@@ -283,7 +286,27 @@ class _VideoCardState extends State<VideoCard>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null) routeObserver.subscribe(this, route);
+  }
+
+  @override
+  void didPushNext() {
+    // another screen opened on top: stop this video so its sound stops
+    if (_ready && _c.value.isPlaying) _c.pause();
+  }
+
+  @override
+  void didPopNext() {
+    // screen closed, back to this video: resume if it is the active one
+    if (_ready && widget.active) _c.play();
+  }
+
+  @override
   void dispose() {
+    routeObserver.unsubscribe(this);
     _disc.dispose();
     _c.dispose();
     super.dispose();
@@ -596,7 +619,10 @@ class _VideoCardState extends State<VideoCard>
     final longCaption = caption.length > 60 || caption.contains('\n');
     const white = TextStyle(color: Colors.white, shadows: _shadow);
 
-    return Container(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragEnd: _onSwipe,
+      child: Container(
       color: Colors.black,
       child: Stack(
         fit: StackFit.expand,
@@ -738,7 +764,13 @@ class _VideoCardState extends State<VideoCard>
           ),
         ],
       ),
+      ),
     );
+  }
+
+  void _onSwipe(DragEndDetails d) {
+    // swipe right on the video -> open this creator's profile
+    if ((d.primaryVelocity ?? 0) > 300) _openProfile();
   }
 }
 
