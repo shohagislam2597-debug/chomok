@@ -387,6 +387,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   String? _dragId;
   double _dragX = 0;
   String? _highlightId;
+  String? _editingId;
   int _themeIdx = 0;
 
   _Theme get _theme => _themes[_themeIdx];
@@ -503,9 +504,46 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     _typingCh?.sendBroadcastMessage(event: 'typing', payload: {'user': _me});
   }
 
+  bool _canEdit(Map<String, dynamic> m) {
+    if (m['sender_id'] != _me || m['deleted_for_all'] == true) return false;
+    try {
+      final created = DateTime.parse(m['created_at'] as String).toUtc();
+      return DateTime.now().toUtc().difference(created).inMinutes < 60;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _startEdit(Map<String, dynamic> m) {
+    setState(() {
+      _editingId = m['id'] as String;
+      _replyTo = null;
+      _ctrl.text = (m['body'] as String?) ?? '';
+      _ctrl.selection = TextSelection.fromPosition(
+          TextPosition(offset: _ctrl.text.length));
+    });
+  }
+
   Future<void> _send() async {
     final text = _ctrl.text.trim();
     if (text.isEmpty) return;
+    if (_editingId != null) {
+      final id = _editingId!;
+      _ctrl.clear();
+      setState(() => _editingId = null);
+      try {
+        await supabase.from('messages').update({
+          'body': text,
+          'edited_at': DateTime.now().toUtc().toIso8601String(),
+        }).eq('id', id);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('এডিট করা যায়নি। ১ ঘণ্টার সময়সীমা পার হয়ে গেছে হয়তো')));
+        }
+      }
+      return;
+    }
     _ctrl.clear();
     final replyId = _replyTo?['id'];
     setState(() => _replyTo = null);
@@ -687,6 +725,16 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                 _deleteForMe(id);
               },
             ),
+            if (_canEdit(m))
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Edit'),
+                subtitle: const Text('১ ঘণ্টার মধ্যে এডিট করা যাবে'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _startEdit(m);
+                },
+              ),
             if (mine && !deleted)
               ListTile(
                 leading: const Icon(Icons.undo, color: Colors.redAccent),
@@ -851,9 +899,11 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
             Padding(
               padding: const EdgeInsets.only(top: 2),
               child: Text(
-                showSeen
-                    ? '${_clock(m['created_at'] as String?)} · Seen'
-                    : _clock(m['created_at'] as String?),
+                [
+                  _clock(m['created_at'] as String?),
+                  if (m['edited_at'] != null) 'Edited',
+                  if (showSeen) 'Seen',
+                ].join(' · '),
                 style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ),
@@ -1007,7 +1057,30 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                 ],
               ),
             ),
-          if (_replyTo != null)
+          if (_editingId != null)
+            Container(
+              width: double.infinity,
+              color: Colors.grey.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.edit, size: 14, color: Colors.greenAccent),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: Text('মেসেজ এডিট করা হচ্ছে',
+                        style: TextStyle(fontSize: 12, color: Colors.greenAccent)),
+                  ),
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      _editingId = null;
+                      _ctrl.clear();
+                    }),
+                    child: const Icon(Icons.close, size: 16, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+          if (_replyTo != null && _editingId == null)
             Container(
               width: double.infinity,
               color: Colors.grey.shade900,
