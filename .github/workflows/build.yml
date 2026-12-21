@@ -28,7 +28,7 @@ jobs:
       - name: Set compile SDK to 36 for app and all plugins
         run: |
           sed -i -E 's/compileSdk *= *[^[:space:]]+/compileSdk = 36/' android/app/build.gradle.kts
-          printf '\nsubprojects {\n    afterEvaluate {\n        extensions.findByType(com.android.build.gradle.BaseExtension::class.java)?.compileSdkVersion(36)\n    }\n}\n' >> android/build.gradle.kts
+          printf '\nsubprojects {\n    val proj = this\n    if (proj.state.executed) {\n        proj.extensions.findByType(com.android.build.gradle.BaseExtension::class.java)?.compileSdkVersion(36)\n    } else {\n        proj.afterEvaluate {\n            proj.extensions.findByType(com.android.build.gradle.BaseExtension::class.java)?.compileSdkVersion(36)\n        }\n    }\n}\n' >> android/build.gradle.kts
           grep -n "compileSdk" android/app/build.gradle.kts
       - name: Turn off lint check
         run: |
