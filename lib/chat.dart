@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'config.dart';
 import 'people.dart';
 
@@ -275,6 +276,32 @@ class _ChatListBodyState extends State<ChatListBody> {
   }
 }
 
+class _Theme {
+  final String name;
+  final Color bg1, bg2, mine1, mine2;
+  const _Theme(this.name, this.bg1, this.bg2, this.mine1, this.mine2);
+}
+
+const _themes = [
+  _Theme('Pink', Color(0xFF0B0B12), Color(0xFF1E0A1A), Color(0xFFFF4D8D), Color(0xFFFE2C55)),
+  _Theme('Ocean', Color(0xFF050B1A), Color(0xFF0A2A44), Color(0xFF2BD4FF), Color(0xFF3A6BFF)),
+  _Theme('Forest', Color(0xFF06140B), Color(0xFF0F3B25), Color(0xFF3DDC84), Color(0xFF1FA06A)),
+  _Theme('Sunset', Color(0xFF1A0A05), Color(0xFF4A1A0A), Color(0xFFFFA64D), Color(0xFFFF5E62)),
+];
+
+String _clock(String? iso) {
+  if (iso == null) return '';
+  try {
+    final t = DateTime.parse(iso).toLocal();
+    int h = t.hour % 12;
+    if (h == 0) h = 12;
+    final ap = t.hour < 12 ? 'AM' : 'PM';
+    return '$h:${t.minute.toString().padLeft(2, '0')} $ap';
+  } catch (_) {
+    return '';
+  }
+}
+
 const _quickEmojis = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
 const _stickerEmojis = ['❤️', '😂', '😍', '👍', '🔥', '😢', '😮', '🎉'];
 
@@ -338,6 +365,7 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   final _ctrl = TextEditingController();
+  final ItemScrollController _itemScroll = ItemScrollController();
   late final String _me = supabase.auth.currentUser!.id;
   late final AnimationController _bg =
       AnimationController(vsync: this, duration: const Duration(seconds: 10))
@@ -349,7 +377,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   final Set<String> _shown = {};
   bool _firstLoad = true;
   StreamSubscription<List<Map<String, dynamic>>>? _sub;
-  Timer? _reactTimer, _statusTimer, _typingOffTimer;
+  Timer? _reactTimer, _statusTimer, _typingOffTimer, _hlTimer;
   RealtimeChannel? _typingCh;
   DateTime _lastTypingSent = DateTime.fromMillisecondsSinceEpoch(0);
   bool _otherTyping = false;
@@ -358,6 +386,10 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   bool _showEmoji = false;
   String? _dragId;
   double _dragX = 0;
+  String? _highlightId;
+  int _themeIdx = 0;
+
+  _Theme get _theme => _themes[_themeIdx];
 
   @override
   void initState() {
@@ -404,6 +436,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     _reactTimer?.cancel();
     _statusTimer?.cancel();
     _typingOffTimer?.cancel();
+    _hlTimer?.cancel();
     if (_typingCh != null) supabase.removeChannel(_typingCh!);
     _bg.dispose();
     _ctrl.dispose();
@@ -527,6 +560,66 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     } catch (_) {}
   }
 
+  void _jumpTo(String id) {
+    final rev = _messages.reversed.toList();
+    final idx = rev.indexWhere((m) => m['id'] == id);
+    if (idx < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('মূল মেসেজটি আর পাওয়া যাচ্ছে না')));
+      return;
+    }
+    _itemScroll.scrollTo(
+      index: idx,
+      duration: const Duration(milliseconds: 450),
+      curve: Curves.easeOutCubic,
+      alignment: 0.4,
+    );
+    setState(() => _highlightId = id);
+    _hlTimer?.cancel();
+    _hlTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _highlightId = null);
+    });
+  }
+
+  void _pickTheme() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF191919),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('থিম বাছুন',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+            for (int i = 0; i < _themes.length; i++)
+              ListTile(
+                leading: Container(
+                  width: 44,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    gradient: LinearGradient(
+                        colors: [_themes[i].mine1, _themes[i].mine2]),
+                  ),
+                ),
+                title: Text(_themes[i].name),
+                trailing: _themeIdx == i
+                    ? const Icon(Icons.check, color: Colors.greenAccent)
+                    : null,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() => _themeIdx = i);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showActions(Map<String, dynamic> m) {
     final id = m['id'] as String;
     final mine = m['sender_id'] == _me;
@@ -612,6 +705,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   }
 
   Widget _bubbleRow(List<Map<String, dynamic>> rev, int i, int lastMine) {
+    final th = _theme;
     final m = rev[i];
     final id = m['id'] as String;
     final mine = m['sender_id'] == _me;
@@ -622,6 +716,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         !mine && (newer == null || newer['sender_id'] != m['sender_id']);
     final animate = !_shown.contains(id);
     if (animate) _shown.add(id);
+    final highlight = _highlightId == id;
 
     Map<String, dynamic>? quoteMsg;
     if (m['reply_to'] != null) {
@@ -661,14 +756,14 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       );
     }
 
-    final bubble = Container(
+    final bubble = AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
       constraints:
           BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.7),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         gradient: (mine && !deleted)
-            ? const LinearGradient(
-                colors: [Color(0xFFFF4D8D), Color(0xFFFE2C55)])
+            ? LinearGradient(colors: [th.mine1, th.mine2])
             : null,
         color: (mine && !deleted)
             ? null
@@ -680,26 +775,39 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           bottomLeft: Radius.circular(mine ? 18 : 4),
           bottomRight: Radius.circular(mine ? 4 : 18),
         ),
+        boxShadow: highlight
+            ? [
+                BoxShadow(
+                    color: Colors.white.withOpacity(0.55),
+                    blurRadius: 18,
+                    spreadRadius: 2)
+              ]
+            : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           if (quoteMsg != null)
-            Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: Colors.black26,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                quoteMsg['deleted_for_all'] == true
-                    ? 'মেসেজ'
-                    : ((quoteMsg['body'] as String?) ?? ''),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, color: Colors.white70),
+            GestureDetector(
+              onTap: () => _jumpTo(quoteMsg!['id'] as String),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: Colors.black26,
+                  borderRadius: BorderRadius.circular(8),
+                  border: const Border(
+                      left: BorderSide(color: Colors.white70, width: 3)),
+                ),
+                child: Text(
+                  quoteMsg['deleted_for_all'] == true
+                      ? 'মেসেজ'
+                      : ((quoteMsg['body'] as String?) ?? ''),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                ),
               ),
             ),
           Text(
@@ -740,12 +848,15 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           children: [
             bubble,
             if (reactionsWidget != null) reactionsWidget,
-            if (showSeen)
-              const Padding(
-                padding: EdgeInsets.only(top: 2),
-                child: Text('Seen',
-                    style: TextStyle(fontSize: 11, color: Colors.grey)),
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                showSeen
+                    ? '${_clock(m['created_at'] as String?)} · Seen'
+                    : _clock(m['created_at'] as String?),
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
+            ),
           ],
         ),
       ),
@@ -776,15 +887,22 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       child: TweenAnimationBuilder<double>(
         key: ValueKey(id),
         tween: Tween(begin: animate ? 0.0 : 1.0, end: 1.0),
-        duration: const Duration(milliseconds: 380),
+        duration: const Duration(milliseconds: 600),
         curve: Curves.easeOutCubic,
-        builder: (ctx, v, child) => Opacity(
-          opacity: v.clamp(0.0, 1.0),
-          child: Transform.translate(
-            offset: Offset(mine ? 40 * (1 - v) : -40 * (1 - v), 14 * (1 - v)),
-            child: child,
-          ),
-        ),
+        builder: (ctx, v, child) {
+          final angle = (1 - v) * (mine ? math.pi / 2 : -math.pi / 2);
+          final matrix = Matrix4.identity()
+            ..setEntry(3, 2, 0.001)
+            ..rotateY(angle);
+          return Opacity(
+            opacity: v.clamp(0.0, 1.0),
+            child: Transform(
+              alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+              transform: matrix,
+              child: child,
+            ),
+          );
+        },
         child: row,
       ),
     );
@@ -795,6 +913,18 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     final rev = _messages.reversed.toList();
     final lastMine = rev.indexWhere((m) => m['sender_id'] == _me);
     final online = isOnline(_otherLastSeen);
+    final th = _theme;
+
+    final list = rev.isEmpty
+        ? const Center(child: Text('এখনো কোনো মেসেজ নেই, হাই বলুন! 👋'))
+        : ScrollablePositionedList.builder(
+            reverse: true,
+            itemScrollController: _itemScroll,
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            itemCount: rev.length,
+            itemBuilder: (_, i) => _bubbleRow(rev, i, lastMine),
+          );
+
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -826,38 +956,43 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
             ),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'থিম',
+            onPressed: _pickTheme,
+            icon: const Icon(Icons.palette_outlined),
+          ),
+        ],
       ),
       body: Column(
         children: [
           Expanded(
-            child: AnimatedBuilder(
-              animation: _bg,
-              builder: (ctx, child) {
-                final t = _bg.value;
-                return Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        Color.lerp(const Color(0xFF0B0B12),
-                            const Color(0xFF1E0A1A), t)!,
-                        Color.lerp(const Color(0xFF12061F),
-                            const Color(0xFF0B0B12), t)!,
-                      ],
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(_themeIdx),
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 800),
+              curve: Curves.easeInOut,
+              child: list,
+              builder: (ctx, fade, child) => AnimatedBuilder(
+                animation: _bg,
+                child: child,
+                builder: (c2, ch) {
+                  final t = _bg.value;
+                  return Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          Color.lerp(Colors.black, Color.lerp(th.bg1, th.bg2, t)!, fade)!,
+                          Color.lerp(Colors.black, Color.lerp(th.bg2, th.bg1, t)!, fade)!,
+                        ],
+                      ),
                     ),
-                  ),
-                  child: child,
-                );
-              },
-              child: rev.isEmpty
-                  ? const Center(child: Text('এখনো কোনো মেসেজ নেই, হাই বলুন! 👋'))
-                  : ListView.builder(
-                      reverse: true,
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                      itemCount: rev.length,
-                      itemBuilder: (_, i) => _bubbleRow(rev, i, lastMine),
-                    ),
+                    child: ch,
+                  );
+                },
+              ),
             ),
           ),
           if (_otherTyping)
