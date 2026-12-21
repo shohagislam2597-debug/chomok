@@ -485,7 +485,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
         .from('messages')
         .stream(primaryKey: ['id'])
         .eq('conversation_id', widget.conversationId)
-        .order('created_at')
+        .order('created_at', ascending: true)
         .listen((data) {
       if (!mounted) return;
       final visible = data.where((m) => !_hidden.contains(m['id'])).toList();
@@ -690,8 +690,9 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           const SnackBar(content: Text('মূল মেসেজটি আর পাওয়া যাচ্ছে না')));
       return;
     }
+    final displayIndex = rev.length - 1 - idx;
     _itemScroll.scrollTo(
-      index: idx,
+      index: displayIndex,
       duration: const Duration(milliseconds: 450),
       curve: Curves.easeOutCubic,
       alignment: 0.4,
