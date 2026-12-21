@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/gestures.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
@@ -15,9 +14,6 @@ const feedSelect =
     '*, profiles!user_id(username, avatar_url), likes(user_id), comments(id), bookmarks(user_id), shares(id)';
 
 const List<Shadow> _shadow = [Shadow(blurRadius: 6, color: Colors.black87)];
-
-final RouteObserver<ModalRoute<void>> routeObserver =
-    RouteObserver<ModalRoute<void>>();
 
 String _fmt(int n) {
   if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
@@ -85,14 +81,49 @@ class _FeedScreenState extends State<FeedScreen> {
       final blocked = await getBlockedEitherWayIds();
       if (ids != null) ids = ids.where((id) => !blocked.contains(id)).toList();
       if (ids == null || ids.isNotEmpty) {
-        var q = supabase.from('videos').select(feedSelect);
-        if (category != null) q = q.eq('category', category);
-        if (ids != null) q = q.inFilter('user_id', ids);
-        if (blocked.isNotEmpty) {
-          q = q.not('user_id', 'in', '(${blocked.join(',')})');
+        var done = false;
+        try {
+          // অ্যালগরিদম: Supabase-এর get_feed স্কোর দিয়ে সাজিয়ে দেয়
+          final rank = await supabase.rpc('get_feed', params: {
+            'p_category': category,
+            'p_following_only': widget.friendsOnly || _tab == 2,
+            'p_limit': 40,
+            'p_offset': 0,
+          });
+          final order = (rank as List)
+              .map((r) => r['feed_video_id'].toString())
+              .toList();
+          if (order.isNotEmpty) {
+            var q = supabase
+                .from('videos')
+                .select(feedSelect)
+                .inFilter('id', order);
+            if (ids != null) q = q.inFilter('user_id', ids);
+            final data = await q;
+            final byId = <String, Map<String, dynamic>>{
+              for (final v in (data as List))
+                v['id'].toString(): Map<String, dynamic>.from(v as Map),
+            };
+            result = [
+              for (final id in order)
+                if (byId.containsKey(id) &&
+                    !blocked.contains(byId[id]!['user_id']))
+                  byId[id]!,
+            ];
+          }
+          done = true;
+        } catch (_) {}
+        if (!done) {
+          // get_feed না থাকলে আগের পদ্ধতি (নতুন থেকে পুরোনো)
+          var q = supabase.from('videos').select(feedSelect);
+          if (category != null) q = q.eq('category', category);
+          if (ids != null) q = q.inFilter('user_id', ids);
+          if (blocked.isNotEmpty) {
+            q = q.not('user_id', 'in', '(${blocked.join(',')})');
+          }
+          final data = await q.order('created_at', ascending: false).limit(30);
+          result = List<Map<String, dynamic>>.from(data);
         }
-        final data = await q.order('created_at', ascending: false).limit(30);
-        result = List<Map<String, dynamic>>.from(data);
       }
     } catch (e) {
       err = 'ভিডিও লোড করা যায়নি\n$e';
@@ -209,6 +240,68 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 }
 
+/// সব চলতি ভিডিও থামায় (যেমন প্রোফাইল খোলার সময়)।
+void pauseAllVideos() {
+  for (final v in _VideoCardState._stack) {
+    if (v.mounted && v._ready) v._pause();
+  }
+}
+
+/// সামনের স্ক্রিনের সবচেয়ে ওপরের সক্রিয় ভিডিওটা আবার চালায়।
+void resumeTopVideo() {
+  for (final v in _VideoCardState._stack.reversed) {
+    if (!v.mounted || !v._ready || !v.widget.active) continue;
+    bool current = false;
+    try {
+      current = ModalRoute.of(v.context)?.isCurrent ?? false;
+    } catch (_) {}
+    if (current) {
+      v._claim();
+      return;
+    }
+  }
+}
+
+/// প্রোফাইল থেকে ভিডিও খুললে ওপর-নিচে সোয়াইপ করে পরের/আগের ভিডিও দেখা যায়।
+class VideoPager extends StatefulWidget {
+  final List<Map<String, dynamic>> videos;
+  final int initialIndex;
+  const VideoPager({super.key, required this.videos, required this.initialIndex});
+
+  @override
+  State<VideoPager> createState() => _VideoPagerState();
+}
+
+class _VideoPagerState extends State<VideoPager> {
+  late final PageController _pc = PageController(initialPage: widget.initialIndex);
+  late int _page = widget.initialIndex;
+
+  @override
+  void dispose() {
+    _pc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0),
+      body: PageView.builder(
+        controller: _pc,
+        scrollDirection: Axis.vertical,
+        itemCount: widget.videos.length,
+        onPageChanged: (i) => setState(() => _page = i),
+        itemBuilder: (context, i) => VideoCard(
+          key: ValueKey(widget.videos[i]['id']),
+          video: widget.videos[i],
+          active: i == _page,
+        ),
+      ),
+    );
+  }
+}
+
 class VideoCard extends StatefulWidget {
   final Map<String, dynamic> video;
   final bool active;
@@ -219,7 +312,7 @@ class VideoCard extends StatefulWidget {
 }
 
 class _VideoCardState extends State<VideoCard>
-    with SingleTickerProviderStateMixin, RouteAware {
+    with SingleTickerProviderStateMixin {
   late final VideoPlayerController _c;
   late final AnimationController _disc;
   late final String _me;
@@ -258,7 +351,7 @@ class _VideoCardState extends State<VideoCard>
       if (!mounted) return;
       setState(() => _ready = true);
       if (widget.active) {
-        _c.play();
+        _claim();
         _countView();
       }
     }).catchError((_) {});
@@ -269,7 +362,14 @@ class _VideoCardState extends State<VideoCard>
   void _countView() {
     if (_viewCounted) return;
     _viewCounted = true;
-    supabase.rpc('increment_views', params: {'vid': widget.video['id']}).catchError((_) {});
+    supabase
+        .rpc('increment_views', params: {'vid': widget.video['id'].toString()})
+        .then((_) {})
+        .catchError((e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ভিউ গোনা যায়নি: $e')));
+    });
   }
 
   @override
@@ -277,39 +377,68 @@ class _VideoCardState extends State<VideoCard>
     super.didUpdateWidget(old);
     if (widget.active != old.active && _ready) {
       if (widget.active) {
-        _c.play();
+        _claim();
         _countView();
       } else {
-        _c.pause();
+        _pause();
+        _flushWatch();
       }
     }
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final route = ModalRoute.of(context);
-    if (route != null) routeObserver.subscribe(this, route);
+  // একসাথে একটাই ভিডিও চলবে: নতুন ভিডিও চললে বাকিগুলো থামে।
+  static final List<_VideoCardState> _stack = [];
+
+  void _claim() {
+    for (final o in _stack) {
+      if (o != this && o.mounted && o._ready) o._pause();
+    }
+    _stack.remove(this);
+    _stack.add(this);
+    _since ??= DateTime.now();
+    _c.play();
   }
 
-  @override
-  void didPushNext() {
-    // another screen opened on top: stop this video so its sound stops
-    if (_ready && _c.value.isPlaying) _c.pause();
+  // ---- কতক্ষণ দেখা হলো তার হিসাব (অ্যালগরিদমের জন্য) ----
+  DateTime? _since;
+  int _watchMs = 0;
+
+  void _stopWatch() {
+    final s = _since;
+    if (s != null) {
+      _watchMs += DateTime.now().difference(s).inMilliseconds;
+      _since = null;
+    }
   }
 
-  @override
-  void didPopNext() {
-    // screen closed, back to this video: resume if it is the active one
-    if (_ready && widget.active) _c.play();
+  void _pause() {
+    _c.pause();
+    _stopWatch();
+  }
+
+  void _flushWatch() {
+    _stopWatch();
+    if (_watchMs < 500) return;
+    final ms = _watchMs;
+    _watchMs = 0;
+    final dur = _ready ? _c.value.duration.inMilliseconds : 0;
+    final done = dur > 0 && ms >= dur * 0.9;
+    supabase.rpc('record_watch', params: {
+      'vid': widget.video['id'].toString(),
+      'ms': ms,
+      'done': done,
+    }).then((_) {}).catchError((_) {});
   }
 
   @override
   void dispose() {
-    routeObserver.unsubscribe(this);
+    _flushWatch();
+    _stack.remove(this);
     _disc.dispose();
     _c.dispose();
     super.dispose();
+    // এই কার্ড বন্ধ হলে নিচের স্ক্রিনের ভিডিও (যদি সেটাই সামনে থাকে) আবার চলবে
+    WidgetsBinding.instance.addPostFrameCallback((_) => resumeTopVideo());
   }
 
   Future<void> _loadFollow() async {
@@ -414,9 +543,11 @@ class _VideoCardState extends State<VideoCard>
     );
   }
 
-  void _openProfile() {
-    Navigator.push(context,
+  Future<void> _openProfile() async {
+    _pause();
+    await Navigator.push(context,
         MaterialPageRoute(builder: (_) => ProfileScreen(userId: _creatorId)));
+    if (mounted && widget.active && _ready) _claim();
   }
 
   void _openFull() {
@@ -537,30 +668,6 @@ class _VideoCardState extends State<VideoCard>
     );
   }
 
-  Widget _captionText(String text, TextStyle style, int? maxLines, TextOverflow overflow) {
-    final parts = text.split(RegExp(r'(\s+)'));
-    return RichText(
-      maxLines: maxLines,
-      overflow: overflow,
-      text: TextSpan(
-        style: style,
-        children: parts.map((p) {
-          if (p.startsWith('#') && p.length > 1) {
-            final tag = p.substring(1).replaceAll(RegExp(r'[^\p{L}\p{N}_]+$', unicode: true), '').toLowerCase();
-            return TextSpan(
-              text: p,
-              style: style.copyWith(color: Colors.lightBlueAccent, fontWeight: FontWeight.bold),
-              recognizer: TapGestureRecognizer()
-                ..onTap = () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => HashtagScreen(tag: tag))),
-            );
-          }
-          return TextSpan(text: p);
-        }).toList(),
-      ),
-    );
-  }
-
   Widget _videoArea() {
     if (!_ready) return const Center(child: CircularProgressIndicator());
     final size = _c.value.size;
@@ -615,14 +722,10 @@ class _VideoCardState extends State<VideoCard>
         ((widget.video['profiles'] as Map?)?['username'] ?? 'user') as String;
     final caption = (widget.video['caption'] as String?) ?? '';
     final loc = (widget.video['location'] as String?) ?? '';
-    final sound = (widget.video['sound_name'] as String?) ?? 'Original sound - $username';
     final longCaption = caption.length > 60 || caption.contains('\n');
     const white = TextStyle(color: Colors.white, shadows: _shadow);
 
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onHorizontalDragEnd: _onSwipe,
-      child: Container(
+    return Container(
       color: Colors.black,
       child: Stack(
         fit: StackFit.expand,
@@ -631,7 +734,7 @@ class _VideoCardState extends State<VideoCard>
             behavior: HitTestBehavior.opaque,
             onTap: () {
               if (!_ready) return;
-              setState(() => _c.value.isPlaying ? _c.pause() : _c.play());
+              setState(() => _c.value.isPlaying ? _pause() : _claim());
             },
             child: SizedBox.expand(child: _videoArea()),
           ),
@@ -722,9 +825,10 @@ class _VideoCardState extends State<VideoCard>
                 ),
                 if (caption.isNotEmpty) ...[
                   const SizedBox(height: 6),
-                  _captionText(caption, white.copyWith(fontSize: 15),
-                      _expanded ? null : 2,
-                      _expanded ? TextOverflow.visible : TextOverflow.ellipsis),
+                  Text(caption,
+                      maxLines: _expanded ? null : 2,
+                      overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+                      style: white.copyWith(fontSize: 15)),
                   const SizedBox(height: 4),
                   Wrap(
                     children: [
@@ -752,7 +856,7 @@ class _VideoCardState extends State<VideoCard>
                     const Icon(Icons.music_note, size: 16, shadows: _shadow),
                     const SizedBox(width: 4),
                     Expanded(
-                      child: Text(sound,
+                      child: Text('Original sound - $username',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: white.copyWith(fontSize: 14)),
@@ -764,13 +868,7 @@ class _VideoCardState extends State<VideoCard>
           ),
         ],
       ),
-      ),
     );
-  }
-
-  void _onSwipe(DragEndDetails d) {
-    // swipe right on the video -> open this creator's profile
-    if ((d.primaryVelocity ?? 0) > 300) _openProfile();
   }
 }
 
