@@ -25,6 +25,10 @@ jobs:
       - name: Add Google sign-in redirect
         run: |
           sed -i '0,/<\/intent-filter>/{s#</intent-filter>#</intent-filter>\n        <intent-filter>\n            <action android:name="android.intent.action.VIEW" />\n            <category android:name="android.intent.category.DEFAULT" />\n            <category android:name="android.intent.category.BROWSABLE" />\n            <data android:scheme="io.supabase.chomok" />\n        </intent-filter>#}' android/app/src/main/AndroidManifest.xml
+      - name: Set compile SDK to latest
+        run: |
+          sed -i -E 's/compileSdk *= *[^[:space:]]+/compileSdk = 2147483647/' android/app/build.gradle.kts
+          grep -n "compileSdk" android/app/build.gradle.kts
       - name: Turn off lint check
         run: |
           mkdir -p ~/.gradle
