@@ -129,6 +129,7 @@ class ChatListBody extends StatefulWidget {
 
 class _ChatListBodyState extends State<ChatListBody> {
   List<Map<String, dynamic>> _convos = [];
+  Map<String, Map<String, bool>> _prefs = {};
   bool _loading = true;
   String? _error;
 
@@ -148,10 +149,75 @@ class _ChatListBodyState extends State<ChatListBody> {
           .or('user1_id.eq.$me,user2_id.eq.$me')
           .order('last_message_at', ascending: false);
       _convos = List<Map<String, dynamic>>.from(data);
+      final pr = await supabase
+          .from('chat_prefs')
+          .select('conversation_id, pinned, muted')
+          .eq('user_id', me);
+      _prefs = {
+        for (final p in (pr as List))
+          p['conversation_id'] as String: {
+            'pinned': p['pinned'] as bool,
+            'muted': p['muted'] as bool,
+          }
+      };
+      final pinned = _convos.where((c) => _prefs[c['id']]?['pinned'] == true);
+      final rest = _convos.where((c) => _prefs[c['id']]?['pinned'] != true);
+      _convos = [...pinned, ...rest];
     } catch (e) {
       _error = 'মেসেজ লোড করা যায়নি\n$e';
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _setPref(String cid, {bool? pinned, bool? muted}) async {
+    final me = supabase.auth.currentUser!.id;
+    final cur = _prefs[cid] ?? {'pinned': false, 'muted': false};
+    final next = {
+      'pinned': pinned ?? cur['pinned']!,
+      'muted': muted ?? cur['muted']!,
+    };
+    try {
+      await supabase.from('chat_prefs').upsert({
+        'user_id': me,
+        'conversation_id': cid,
+        'pinned': next['pinned'],
+        'muted': next['muted'],
+      });
+    } catch (_) {}
+    await _load();
+  }
+
+  void _showPrefs(Map<String, dynamic> c) {
+    final cid = c['id'] as String;
+    final cur = _prefs[cid] ?? {'pinned': false, 'muted': false};
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF191919),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(cur['pinned']! ? Icons.push_pin : Icons.push_pin_outlined),
+              title: Text(cur['pinned']! ? 'Unpin' : 'Pin to top'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _setPref(cid, pinned: !cur['pinned']!);
+              },
+            ),
+            ListTile(
+              leading: Icon(cur['muted']! ? Icons.volume_up : Icons.volume_off),
+              title: Text(cur['muted']! ? 'Unmute' : 'Mute'),
+              subtitle: const Text('নোটিফিকেশন বন্ধ (push notification আসার পর কার্যকর হবে)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _setPref(cid, muted: !cur['muted']!);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -185,6 +251,7 @@ class _ChatListBodyState extends State<ChatListBody> {
             color: Colors.transparent,
             child: InkWell(
               borderRadius: BorderRadius.circular(16),
+              onLongPress: () => _showPrefs(c),
               onTap: () async {
                 await Navigator.push(
                   context,
@@ -229,8 +296,24 @@ class _ChatListBodyState extends State<ChatListBody> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(time,
-                        style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(time,
+                            style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_prefs[c['id']]?['muted'] == true)
+                              const Icon(Icons.volume_off, size: 14, color: Colors.grey),
+                            if (_prefs[c['id']]?['pinned'] == true)
+                              const Icon(Icons.push_pin, size: 14, color: Colors.grey),
+                          ],
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -617,6 +700,74 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     _hlTimer = Timer(const Duration(milliseconds: 1400), () {
       if (mounted) setState(() => _highlightId = null);
     });
+  }
+
+  void _openSearch() {
+    final q = TextEditingController();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF191919),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          final query = q.text.trim().toLowerCase();
+          final hits = query.isEmpty
+              ? <Map<String, dynamic>>[]
+              : _messages
+                  .where((m) =>
+                      m['deleted_for_all'] != true &&
+                      ((m['body'] as String?) ?? '').toLowerCase().contains(query))
+                  .toList()
+                  .reversed
+                  .toList();
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.7,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: TextField(
+                      controller: q,
+                      autofocus: true,
+                      onChanged: (_) => setS(() {}),
+                      decoration: const InputDecoration(
+                        hintText: 'মেসেজে খুঁজুন',
+                        prefixIcon: Icon(Icons.search),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: hits.isEmpty
+                        ? Center(
+                            child: Text(query.isEmpty
+                                ? 'যে শব্দ খুঁজবেন তা লিখুন'
+                                : 'কিছু পাওয়া যায়নি'))
+                        : ListView.builder(
+                            itemCount: hits.length,
+                            itemBuilder: (_, i) {
+                              final h = hits[i];
+                              return ListTile(
+                                leading: const Icon(Icons.chat_bubble_outline),
+                                title: Text((h['body'] as String?) ?? '',
+                                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                                subtitle: Text(_clock(h['created_at'] as String?)),
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  _jumpTo(h['id'] as String);
+                                },
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   void _pickTheme() {
@@ -1007,6 +1158,11 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'খুঁজুন',
+            onPressed: _openSearch,
+            icon: const Icon(Icons.search),
+          ),
           IconButton(
             tooltip: 'থিম',
             onPressed: _pickTheme,
