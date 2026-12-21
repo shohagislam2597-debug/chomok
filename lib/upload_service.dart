@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:image_picker/image_picker.dart';
 import 'config.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 const int maxUploadBytes = 50 * 1024 * 1024;
 
