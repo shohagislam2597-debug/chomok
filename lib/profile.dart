@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:video_player/video_player.dart';
 import 'config.dart';
 import 'feed.dart';
 import 'inbox.dart';
@@ -244,35 +245,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final views = (v['views'] as num?)?.toInt() ?? 0;
         return GestureDetector(
           onTap: () => _openVideo(v),
-          child: Container(
-            color: Colors.grey.shade900,
-            padding: const EdgeInsets.all(6),
-            child: Stack(
-              children: [
-                Center(
-                  child: Text(
-                    (v['caption'] as String?) ?? '',
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                ),
-                Positioned(
-                  left: 0,
-                  bottom: 0,
-                  child: Row(
-                    children: [
-                      const Icon(Icons.play_arrow, size: 16, color: Colors.white),
-                      const SizedBox(width: 2),
-                      Text('$views',
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.white)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+          child: _VideoThumb(
+            url: v['video_url'] as String,
+            caption: (v['caption'] as String?) ?? '',
+            views: views,
           ),
         );
       },
@@ -537,6 +513,97 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ],
                 ),
+    );
+  }
+}
+
+class _VideoThumb extends StatefulWidget {
+  final String url;
+  final String caption;
+  final int views;
+  const _VideoThumb(
+      {required this.url, required this.caption, required this.views});
+
+  @override
+  State<_VideoThumb> createState() => _VideoThumbState();
+}
+
+class _VideoThumbState extends State<_VideoThumb> {
+  VideoPlayerController? _c;
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final c = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+      await c.initialize();
+      await c.setVolume(0);
+      await c.seekTo(Duration.zero);
+      if (!mounted) {
+        c.dispose();
+        return;
+      }
+      setState(() {
+        _c = c;
+        _ready = true;
+      });
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _c?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const shadow = [Shadow(blurRadius: 4, color: Colors.black)];
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Container(color: Colors.grey.shade900),
+        if (_ready && _c != null)
+          FittedBox(
+            fit: BoxFit.cover,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              width: _c!.value.size.width,
+              height: _c!.value.size.height,
+              child: VideoPlayer(_c!),
+            ),
+          ),
+        if (!_ready)
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Text(widget.caption,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 11)),
+            ),
+          ),
+        Positioned(
+          left: 4,
+          bottom: 4,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.play_arrow, size: 16, color: Colors.white, shadows: shadow),
+              const SizedBox(width: 2),
+              Text('${widget.views}',
+                  style: const TextStyle(
+                      fontSize: 11, color: Colors.white, shadows: shadow)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
