@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'people.dart';
 
@@ -271,7 +275,52 @@ class _ChatListBodyState extends State<ChatListBody> {
   }
 }
 
-const _quickEmojis = ['❤️', '😂', '😍', '👍', '🔥', '😢', '😮', '🎉'];
+const _quickEmojis = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
+const _stickerEmojis = ['❤️', '😂', '😍', '👍', '🔥', '😢', '😮', '🎉'];
+
+class _TypingDots extends StatefulWidget {
+  const _TypingDots({super.key});
+
+  @override
+  State<_TypingDots> createState() => _TypingDotsState();
+}
+
+class _TypingDotsState extends State<_TypingDots>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 900))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, __) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (int i = 0; i < 3; i++)
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 2),
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white.withOpacity(0.3 +
+                    0.7 *
+                        ((math.sin(_c.value * 2 * math.pi - i * 0.9) + 1) / 2)),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
 
 class ChatScreen extends StatefulWidget {
   final String conversationId;
@@ -287,27 +336,115 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   final _ctrl = TextEditingController();
-  final _scroll = ScrollController();
-  bool _sending = false;
+  late final String _me = supabase.auth.currentUser!.id;
+  late final AnimationController _bg =
+      AnimationController(vsync: this, duration: const Duration(seconds: 10))
+        ..repeat(reverse: true);
+
+  List<Map<String, dynamic>> _messages = [];
+  Map<String, List<Map<String, dynamic>>> _reactions = {};
+  Set<String> _hidden = {};
+  final Set<String> _shown = {};
+  bool _firstLoad = true;
+  StreamSubscription<List<Map<String, dynamic>>>? _sub;
+  Timer? _reactTimer, _statusTimer, _typingOffTimer;
+  RealtimeChannel? _typingCh;
+  DateTime _lastTypingSent = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _otherTyping = false;
+  Map<String, dynamic>? _replyTo;
+  String? _otherLastSeen, _otherAvatar;
   bool _showEmoji = false;
-  String? _otherLastSeen;
-  String? _otherAvatar;
-  Timer? _statusTimer;
+  String? _dragId;
+  double _dragX = 0;
 
   @override
   void initState() {
     super.initState();
+    _loadHidden();
     _loadOtherStatus();
+    _sub = supabase
+        .from('messages')
+        .stream(primaryKey: ['id'])
+        .eq('conversation_id', widget.conversationId)
+        .order('created_at')
+        .listen((data) {
+      if (!mounted) return;
+      final visible = data.where((m) => !_hidden.contains(m['id'])).toList();
+      if (_firstLoad) {
+        _shown.addAll(visible.map((m) => m['id'] as String));
+        _firstLoad = false;
+      }
+      setState(() => _messages = visible);
+      _markSeen();
+      _loadReactions();
+    });
+    _typingCh = supabase
+        .channel('typing-${widget.conversationId}')
+        .onBroadcast(event: 'typing', callback: (payload) {
+      final inner = payload['payload'] is Map ? payload['payload'] as Map : payload;
+      final user = inner['user'];
+      if (user == null || user == _me || !mounted) return;
+      setState(() => _otherTyping = true);
+      _typingOffTimer?.cancel();
+      _typingOffTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(() => _otherTyping = false);
+      });
+    }).subscribe();
+    _reactTimer =
+        Timer.periodic(const Duration(seconds: 8), (_) => _loadReactions());
     _statusTimer =
         Timer.periodic(const Duration(seconds: 20), (_) => _loadOtherStatus());
   }
 
   @override
   void dispose() {
+    _sub?.cancel();
+    _reactTimer?.cancel();
     _statusTimer?.cancel();
+    _typingOffTimer?.cancel();
+    if (_typingCh != null) supabase.removeChannel(_typingCh!);
+    _bg.dispose();
+    _ctrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadHidden() async {
+    try {
+      final rows = await supabase
+          .from('message_hidden')
+          .select('message_id')
+          .eq('user_id', _me);
+      _hidden = (rows as List).map((r) => r['message_id'] as String).toSet();
+      if (mounted) {
+        setState(() => _messages =
+            _messages.where((m) => !_hidden.contains(m['id'])).toList());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadReactions() async {
+    if (_messages.isEmpty) return;
+    try {
+      final ids = _messages.map((m) => m['id'] as String).toList();
+      final rows = await supabase
+          .from('message_reactions')
+          .select('message_id, user_id, emoji')
+          .inFilter('message_id', ids);
+      final map = <String, List<Map<String, dynamic>>>{};
+      for (final r in (rows as List)) {
+        final mid = r['message_id'] as String;
+        map.putIfAbsent(mid, () => []).add(Map<String, dynamic>.from(r));
+      }
+      if (mounted) setState(() => _reactions = map);
+    } catch (_) {}
+  }
+
+  Future<void> _markSeen() async {
+    try {
+      await supabase.rpc('mark_seen', params: {'cid': widget.conversationId});
+    } catch (_) {}
   }
 
   Future<void> _loadOtherStatus() async {
@@ -326,34 +463,337 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
   }
 
+  void _onTyping(String _) {
+    final now = DateTime.now();
+    if (now.difference(_lastTypingSent).inSeconds < 2) return;
+    _lastTypingSent = now;
+    _typingCh?.sendBroadcastMessage(event: 'typing', payload: {'user': _me});
+  }
+
   Future<void> _send() async {
     final text = _ctrl.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty) return;
     _ctrl.clear();
-    setState(() => _sending = true);
-    final me = supabase.auth.currentUser!.id;
+    final replyId = _replyTo?['id'];
+    setState(() => _replyTo = null);
     try {
       await supabase.from('messages').insert({
         'conversation_id': widget.conversationId,
-        'sender_id': me,
+        'sender_id': _me,
         'body': text,
+        'reply_to': replyId,
       });
       await supabase.from('conversations').update({
         'last_message': text,
         'last_message_at': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', widget.conversationId);
     } catch (_) {}
-    if (mounted) setState(() => _sending = false);
+  }
+
+  Future<void> _toggleReaction(String mid, String emoji) async {
+    final mine =
+        (_reactions[mid] ?? []).where((r) => r['user_id'] == _me).toList();
+    try {
+      if (mine.isNotEmpty && mine.first['emoji'] == emoji) {
+        await supabase
+            .from('message_reactions')
+            .delete()
+            .eq('message_id', mid)
+            .eq('user_id', _me);
+      } else {
+        await supabase.from('message_reactions').upsert(
+            {'message_id': mid, 'user_id': _me, 'emoji': emoji});
+      }
+      await _loadReactions();
+    } catch (_) {}
+  }
+
+  Future<void> _deleteForMe(String mid) async {
+    try {
+      await supabase
+          .from('message_hidden')
+          .insert({'user_id': _me, 'message_id': mid});
+      _hidden.add(mid);
+      setState(() => _messages =
+          _messages.where((m) => m['id'] != mid).toList());
+    } catch (_) {}
+  }
+
+  Future<void> _unsendForEveryone(String mid) async {
+    try {
+      await supabase
+          .from('messages')
+          .update({'deleted_for_all': true, 'body': ''}).eq('id', mid);
+    } catch (_) {}
+  }
+
+  void _showActions(Map<String, dynamic> m) {
+    final id = m['id'] as String;
+    final mine = m['sender_id'] == _me;
+    final deleted = m['deleted_for_all'] == true;
+    final body = (m['body'] as String?) ?? '';
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF191919),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!deleted)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    for (final e in _quickEmojis)
+                      InkWell(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _toggleReaction(id, e);
+                        },
+                        child: Text(e, style: const TextStyle(fontSize: 26)),
+                      ),
+                  ],
+                ),
+              ),
+            if (!deleted)
+              ListTile(
+                leading: const Icon(Icons.reply),
+                title: const Text('Reply'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() => _replyTo = m);
+                },
+              ),
+            if (!deleted && body.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.copy),
+                title: const Text('Copy'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Clipboard.setData(ClipboardData(text: body));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('কপি হয়েছে')));
+                },
+              ),
+            if (!deleted && body.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.share),
+                title: const Text('Share'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Share.share(body);
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Delete for me'),
+              subtitle: const Text('শুধু আপনার inbox থেকে মুছবে'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _deleteForMe(id);
+              },
+            ),
+            if (mine && !deleted)
+              ListTile(
+                leading: const Icon(Icons.undo, color: Colors.redAccent),
+                title: const Text('Unsend for everyone',
+                    style: TextStyle(color: Colors.redAccent)),
+                subtitle: const Text('দুই পক্ষের চ্যাট থেকেই মুছে যাবে'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _unsendForEveryone(id);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _bubbleRow(List<Map<String, dynamic>> rev, int i, int lastMine) {
+    final m = rev[i];
+    final id = m['id'] as String;
+    final mine = m['sender_id'] == _me;
+    final deleted = m['deleted_for_all'] == true;
+    final body = deleted ? '' : ((m['body'] as String?) ?? '');
+    final newer = i > 0 ? rev[i - 1] : null;
+    final showAvatar =
+        !mine && (newer == null || newer['sender_id'] != m['sender_id']);
+    final animate = !_shown.contains(id);
+    if (animate) _shown.add(id);
+
+    Map<String, dynamic>? quoteMsg;
+    if (m['reply_to'] != null) {
+      for (final x in _messages) {
+        if (x['id'] == m['reply_to']) {
+          quoteMsg = x;
+          break;
+        }
+      }
+    }
+
+    final reacts = _reactions[id] ?? [];
+    Widget? reactionsWidget;
+    if (reacts.isNotEmpty) {
+      final counts = <String, int>{};
+      for (final r in reacts) {
+        final e = r['emoji'] as String;
+        counts[e] = (counts[e] ?? 0) + 1;
+      }
+      reactionsWidget = Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Wrap(
+          spacing: 4,
+          children: [
+            for (final e in counts.entries)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade900,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(e.value > 1 ? '${e.key} ${e.value}' : e.key,
+                    style: const TextStyle(fontSize: 12)),
+              ),
+          ],
+        ),
+      );
+    }
+
+    final bubble = Container(
+      constraints:
+          BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.7),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        gradient: (mine && !deleted)
+            ? const LinearGradient(
+                colors: [Color(0xFFFF4D8D), Color(0xFFFE2C55)])
+            : null,
+        color: (mine && !deleted)
+            ? null
+            : (deleted ? Colors.transparent : Colors.grey.shade800),
+        border: deleted ? Border.all(color: Colors.white24) : null,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(18),
+          topRight: const Radius.circular(18),
+          bottomLeft: Radius.circular(mine ? 18 : 4),
+          bottomRight: Radius.circular(mine ? 4 : 18),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (quoteMsg != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: Colors.black26,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                quoteMsg['deleted_for_all'] == true
+                    ? 'মেসেজ'
+                    : ((quoteMsg['body'] as String?) ?? ''),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              ),
+            ),
+          Text(
+            deleted ? 'এই মেসেজটি আনসেন্ড করা হয়েছে' : body,
+            style: TextStyle(
+              color: deleted ? Colors.grey : Colors.white,
+              fontSize: 15,
+              fontStyle: deleted ? FontStyle.italic : FontStyle.normal,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final showSeen = mine && i == lastMine && m['seen_at'] != null;
+    final content = GestureDetector(
+      onLongPress: () => _showActions(m),
+      onHorizontalDragUpdate: (d) {
+        if (d.delta.dx > 0 || _dragX > 0) {
+          setState(() {
+            _dragId = id;
+            _dragX = (_dragX + d.delta.dx).clamp(0, 80).toDouble();
+          });
+        }
+      },
+      onHorizontalDragEnd: (_) {
+        if (_dragX > 50) setState(() => _replyTo = m);
+        setState(() {
+          _dragId = null;
+          _dragX = 0;
+        });
+      },
+      child: Transform.translate(
+        offset: Offset(_dragId == id ? _dragX : 0, 0),
+        child: Column(
+          crossAxisAlignment:
+              mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: [
+            bubble,
+            if (reactionsWidget != null) reactionsWidget,
+            if (showSeen)
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: Text('Seen',
+                    style: TextStyle(fontSize: 11, color: Colors.grey)),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    final row = Row(
+      mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (!mine) ...[
+          SizedBox(
+            width: 30,
+            child: showAvatar
+                ? _Avatar(
+                    name: widget.otherUsername,
+                    avatarUrl: _otherAvatar,
+                    radius: 12)
+                : null,
+          ),
+          const SizedBox(width: 6),
+        ],
+        Flexible(child: content),
+      ],
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: TweenAnimationBuilder<double>(
+        key: ValueKey(id),
+        tween: Tween(begin: animate ? 0.0 : 1.0, end: 1.0),
+        duration: const Duration(milliseconds: 380),
+        curve: Curves.easeOutCubic,
+        builder: (ctx, v, child) => Opacity(
+          opacity: v.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(mine ? 40 * (1 - v) : -40 * (1 - v), 14 * (1 - v)),
+            child: child,
+          ),
+        ),
+        child: row,
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final me = supabase.auth.currentUser!.id;
-    final stream = supabase
-        .from('messages')
-        .stream(primaryKey: ['id'])
-        .eq('conversation_id', widget.conversationId)
-        .order('created_at');
+    final rev = _messages.reversed.toList();
+    final lastMine = rev.indexWhere((m) => m['sender_id'] == _me);
     final online = isOnline(_otherLastSeen);
     return Scaffold(
       appBar: AppBar(
@@ -374,10 +814,12 @@ class _ChatScreenState extends State<ChatScreen> {
                   Text('@${widget.otherUsername}',
                       style: const TextStyle(fontSize: 16)),
                   Text(
-                    activeLabel(_otherLastSeen),
+                    _otherTyping ? 'টাইপ করছে...' : activeLabel(_otherLastSeen),
                     style: TextStyle(
                         fontSize: 12,
-                        color: online ? Colors.greenAccent : Colors.grey),
+                        color: (_otherTyping || online)
+                            ? Colors.greenAccent
+                            : Colors.grey),
                   ),
                 ],
               ),
@@ -388,86 +830,70 @@ class _ChatScreenState extends State<ChatScreen> {
       body: Column(
         children: [
           Expanded(
-            child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: stream,
-              builder: (context, snap) {
-                if (!snap.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final msgs = snap.data!;
-                if (msgs.isEmpty) {
-                  return const Center(
-                      child: Text('এখনো কোনো মেসেজ নেই, হাই বলুন! 👋'));
-                }
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (_scroll.hasClients) {
-                    _scroll.jumpTo(_scroll.position.maxScrollExtent);
-                  }
-                });
-                return ListView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.all(12),
-                  itemCount: msgs.length,
-                  itemBuilder: (_, i) {
-                    final m = msgs[i];
-                    final mine = m['sender_id'] == me;
-                    final showAvatar = !mine &&
-                        (i == msgs.length - 1 ||
-                            msgs[i + 1]['sender_id'] != m['sender_id']);
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: Row(
-                        mainAxisAlignment: mine
-                            ? MainAxisAlignment.end
-                            : MainAxisAlignment.start,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          if (!mine) ...[
-                            SizedBox(
-                              width: 28,
-                              child: showAvatar
-                                  ? _Avatar(
-                                      name: widget.otherUsername,
-                                      avatarUrl: _otherAvatar,
-                                      radius: 12)
-                                  : null,
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Flexible(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 14, vertical: 10),
-                              decoration: BoxDecoration(
-                                gradient: mine
-                                    ? const LinearGradient(colors: [
-                                        Color(0xFFFF4D8D),
-                                        Color(0xFFFE2C55)
-                                      ])
-                                    : null,
-                                color: mine ? null : Colors.grey.shade800,
-                                borderRadius: BorderRadius.only(
-                                  topLeft: const Radius.circular(18),
-                                  topRight: const Radius.circular(18),
-                                  bottomLeft:
-                                      Radius.circular(mine ? 18 : 4),
-                                  bottomRight:
-                                      Radius.circular(mine ? 4 : 18),
-                                ),
-                              ),
-                              child: Text(m['body'] as String,
-                                  style: const TextStyle(
-                                      color: Colors.white, fontSize: 15)),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+            child: AnimatedBuilder(
+              animation: _bg,
+              builder: (ctx, child) {
+                final t = _bg.value;
+                return Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color.lerp(const Color(0xFF0B0B12),
+                            const Color(0xFF1E0A1A), t)!,
+                        Color.lerp(const Color(0xFF12061F),
+                            const Color(0xFF0B0B12), t)!,
+                      ],
+                    ),
+                  ),
+                  child: child,
                 );
               },
+              child: rev.isEmpty
+                  ? const Center(child: Text('এখনো কোনো মেসেজ নেই, হাই বলুন! 👋'))
+                  : ListView.builder(
+                      reverse: true,
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                      itemCount: rev.length,
+                      itemBuilder: (_, i) => _bubbleRow(rev, i, lastMine),
+                    ),
             ),
           ),
+          if (_otherTyping)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+              child: Row(
+                children: [
+                  const _TypingDots(),
+                  const SizedBox(width: 8),
+                  Text('@${widget.otherUsername} টাইপ করছে...',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                ],
+              ),
+            ),
+          if (_replyTo != null)
+            Container(
+              width: double.infinity,
+              color: Colors.grey.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Reply: ${(_replyTo!['body'] as String?) ?? ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => setState(() => _replyTo = null),
+                    child: const Icon(Icons.close, size: 16, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
           if (_showEmoji)
             SizedBox(
               height: 48,
@@ -475,7 +901,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 children: [
-                  for (final e in _quickEmojis)
+                  for (final e in _stickerEmojis)
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
                       child: InkWell(
@@ -498,12 +924,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 children: [
                   IconButton(
                     onPressed: () => setState(() => _showEmoji = !_showEmoji),
-                    icon: Icon(
-                        _showEmoji ? Icons.keyboard : Icons.emoji_emotions_outlined),
+                    icon: Icon(_showEmoji
+                        ? Icons.keyboard
+                        : Icons.emoji_emotions_outlined),
                   ),
                   Expanded(
                     child: TextField(
                       controller: _ctrl,
+                      onChanged: _onTyping,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _send(),
                       decoration: const InputDecoration(
@@ -514,9 +942,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                   const SizedBox(width: 4),
-                  IconButton(
-                      onPressed: _sending ? null : _send,
-                      icon: const Icon(Icons.send)),
+                  IconButton(onPressed: _send, icon: const Icon(Icons.send)),
                 ],
               ),
             ),
