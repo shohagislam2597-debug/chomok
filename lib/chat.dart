@@ -471,6 +471,7 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
   double _dragX = 0;
   String? _highlightId;
   String? _editingId;
+  int _lastCount = -1;
   int _themeIdx = 0;
 
   _Theme get _theme => _themes[_themeIdx];
@@ -876,15 +877,21 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
                 _deleteForMe(id);
               },
             ),
-            if (_canEdit(m))
+            if (mine && !deleted && body.isNotEmpty)
               ListTile(
-                leading: const Icon(Icons.edit_outlined),
-                title: const Text('Edit'),
-                subtitle: const Text('১ ঘণ্টার মধ্যে এডিট করা যাবে'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _startEdit(m);
-                },
+                leading: Icon(Icons.edit_outlined,
+                    color: _canEdit(m) ? null : Colors.grey),
+                title: Text('Edit',
+                    style: TextStyle(color: _canEdit(m) ? null : Colors.grey)),
+                subtitle: Text(_canEdit(m)
+                    ? '১ ঘণ্টার মধ্যে এডিট করা যাবে'
+                    : 'পাঠানোর ১ ঘণ্টা পার হয়ে গেছে, এডিট করা যাবে না'),
+                onTap: _canEdit(m)
+                    ? () {
+                        Navigator.pop(ctx);
+                        _startEdit(m);
+                      }
+                    : null,
               ),
             if (mine && !deleted)
               ListTile(
@@ -1021,7 +1028,6 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
       ),
     );
 
-    final showSeen = mine && i == lastMine && m['seen_at'] != null;
     final content = GestureDetector(
       onLongPress: () => _showActions(m),
       onHorizontalDragUpdate: (d) {
@@ -1049,13 +1055,27 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
             if (reactionsWidget != null) reactionsWidget,
             Padding(
               padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                [
-                  _clock(m['created_at'] as String?),
-                  if (m['edited_at'] != null) 'Edited',
-                  if (showSeen) 'Seen',
-                ].join(' · '),
-                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    [
+                      _clock(m['created_at'] as String?),
+                      if (m['edited_at'] != null) 'Edited',
+                    ].join(' · '),
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                  if (mine && !deleted) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      m['seen_at'] != null ? Icons.done_all : Icons.done,
+                      size: 14,
+                      color: m['seen_at'] != null
+                          ? Colors.lightBlueAccent
+                          : Colors.grey,
+                    ),
+                  ],
+                ],
               ),
             ),
           ],
@@ -1116,14 +1136,26 @@ class _ChatScreenState extends State<ChatScreen> with TickerProviderStateMixin {
     final online = isOnline(_otherLastSeen);
     final th = _theme;
 
+    if (_messages.length != _lastCount) {
+      _lastCount = _messages.length;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_itemScroll.isAttached && _messages.isNotEmpty) {
+          _itemScroll.scrollTo(
+            index: _messages.length - 1,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    }
+
     final list = rev.isEmpty
         ? const Center(child: Text('এখনো কোনো মেসেজ নেই, হাই বলুন! 👋'))
         : ScrollablePositionedList.builder(
-            reverse: true,
             itemScrollController: _itemScroll,
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
             itemCount: rev.length,
-            itemBuilder: (_, i) => _bubbleRow(rev, i, lastMine),
+            itemBuilder: (_, j) => _bubbleRow(rev, rev.length - 1 - j, lastMine),
           );
 
     return Scaffold(
