@@ -8,6 +8,7 @@ import 'edit_profile.dart';
 import 'chat.dart';
 import 'settings.dart';
 import 'blocked.dart';
+import 'follow_list.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String? userId;
@@ -207,12 +208,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } catch (_) {}
   }
 
-  Widget _stat(String label, int n) => Column(
-        children: [
-          Text('$n',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          Text(label, style: const TextStyle(color: Colors.grey)),
-        ],
+  void _openList(bool followers) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+          builder: (_) => FollowListScreen(userId: _id, followers: followers)),
+    );
+  }
+
+  Widget _stat(String label, int n, {VoidCallback? onTap}) => InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Column(
+            children: [
+              Text('$n',
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold)),
+              Text(label, style: const TextStyle(color: Colors.grey)),
+            ],
+          ),
+        ),
       );
 
   void _openVideo(Map<String, dynamic> v) {
@@ -399,8 +415,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
-                        _stat('Following', _following),
-                        _stat('Followers', _followers),
+                        _stat('Following', _following, onTap: () => _openList(false)),
+                        _stat('Followers', _followers, onTap: () => _openList(true)),
                         _stat('Likes', _totalLikes),
                       ],
                     ),
